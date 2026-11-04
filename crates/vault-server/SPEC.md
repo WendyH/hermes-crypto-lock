@@ -21,21 +21,22 @@ tags:
 
 ## Ответственность и границы
 
-Владеет: реестром тенантов (hot reload), состоянием сессий, расшифровкой vault-файлов, перешифровкой payload под ключ клиента, лимитами, TLS-терминацией, аудитом метаданных в логах.
+Владеет: реестром тенантов (hot reload), состоянием сессий (`SessionStore`), активными прокси-лизами (`LeaseStore`), расшифровкой vault-файлов, перешифровкой payload под ключ клиента, потоковым Secretless Egress Proxy к внешним API, лимитами, TLS-терминацией, аудитом метаданных в логах.
 
-Не владеет: доставкой сообщений в Telegram (делегирует `telegram-gateway` через трейт), знанием о том, как клиент использует секрет, политикой пароля для `auth_token` (её задаёт админский CLI), хранением сессий между перезапусками.
+Не владеет: доставкой сообщений в Telegram (делегирует `telegram-gateway` через трейт), знанием о бизнес-логике `Hermes Agent`, хранением сессий и прокси-лизов между перезапусками.
 
 ## Состав процесса
 
 | Модуль | Роль |
 | --- | --- |
-| `api` | Маршруты `axum`, экстракторы, маппинг ошибок в `ErrorEnvelope` |
-| `registry` | `ClientRegistry` за `ArcSwap`: профили, поиск по `client_id`, hot reload |
-| `session` | `SessionStore`, CAS-переходы, sweeper по TTL |
-| `vault` | Чтение контейнера, вывод file key, расшифровка, атомарная перезапись |
-| `crypto` | X25519, HKDF, AEAD, сборка AAD — та же семантика, что у клиента |
+| `api` | Маршруты `axum` (`/api/v1/session/*`, `/api/v1/health`), экстракторы, маппинг ошибок в `ErrorEnvelope` |
+| `proxy` | Потоковый Egress Proxy `/proxy/{route}/{*path}`, проверка `LeaseRecord`, подстановка `proxy_secrets`, поддержка SSE |
+| `registry` | `ClientRegistry` за `ArcSwap`: профили, поиск по `client_id`, hot reload с отзывом лизов удалённых/отключённых тенантов |
+| `session` | `SessionStore`, `LeaseStore`, CAS-переходы, sweeper по TTL |
+| `vault` | Чтение 44-байтного заголовка `HCL1`, вывод file key, расшифровка, атомарная перезапись |
+| `crypto` | X25519, HKDF, AEAD, BLAKE3-256 + `subtle::ConstantTimeEq`, сборка AAD |
 | `approval` | Связывание с трейтом `ApprovalChannel` из общего крейта `approval`; конкретная реализация подставляется из `telegram-gateway` в `main` |
-| `admin` | Подкоманды CLI: токены, vault, `rekey`, `check` |
+| `admin` | Подкоманды CLI: токены, vault (`--stdin`, `set`), `rekey`, `check` |
 | `obs` | `tracing`, `request_id`, метрики |
 
 ## Состояние и конкурентность
@@ -44,8 +45,10 @@ tags:
 pub struct AppState {
     pub registry: arc_swap::ArcSwap<ClientRegistry>,
     pub sessions: SessionStore,
+    pub leases: LeaseStore,
     pub master_key: zeroize::Zeroizing<[u8; 32]>,
     pub approval: std::sync::Arc<dyn ApprovalChannel>,
+    pub upstream_client: reqwest::Client,
     pub limits: LimitsConfig,
 }
 
@@ -56,22 +59,42 @@ pub struct SessionStore {
     /// Счётчик ожидающих сессий на профиль для max_pending_sessions.
     pending: dashmap::DashMap<ClientId, std::sync::atomic::AtomicU8>,
 }
+
+pub struct LeaseStore {
+    /// Ключ — BLAKE3-256 хеш от lease_token ([u8; 32]).
+    by_token_hash: dashmap::DashMap<[u8; 32], std::sync::Arc<LeaseRecord>>,
+    /// Индекс по approval_ref для мгновенного отзыва кнопкой «🛑 Отозвать сессию» в Telegram.
+    by_approval_ref: dashmap::DashMap<[u8; 16], [u8; 32]>,
+}
+
+pub struct LeaseRecord {
+    pub client_id: ClientId,
+    pub approval_ref: [u8; 16],
+    pub peer_ip: std::net::IpAddr,
+    pub bind_to_ip: bool,
+    pub expires_at: std::time::SystemTime,
+    pub revoked: std::sync::atomic::AtomicBool,
+    /// Расшифрованные proxy_secrets этого тенанта в памяти только на время жизни лиза.
+    pub proxy_secrets: std::collections::BTreeMap<String, secrecy::SecretString>,
+}
 ```
 
 Правила, которые делают состояние корректным:
 
 - Любой переход состояния — под `Mutex<SessionRecord>` с проверкой текущего значения (CAS-семантика). Внешние вызовы (Telegram, запись ответа) выполняются **после** освобождения мьютекса; `await` внутри критической секции запрещён.
 - Счётчик `pending` увеличивается до отправки в Telegram и уменьшается на любом терминальном переходе; при ошибке отправки — тоже уменьшается.
-- Sweeper — отдельная `tokio`-задача с интервалом 1 с. Она переводит `pending`/`approved` с `now >= expires_at` в `expired`, зануляет `sk_s` и `payload`, снимает клавиатуру в Telegram.
-- Двойной опрос статуса не может выдать payload дважды: переход `approved → consumed` выполняется в обработчике под мьютексом до записи тела ответа, второй запрос видит `consumed`.
+- Sweeper — отдельная `tokio`-задача с интервалом 1 с. Она переводит `pending`/`approved` сессии с `now >= expires_at` в `expired`, зануляет `sk_s` и `payload`, снимает клавиатуру в Telegram; одновременно она удаляет из `LeaseStore` истёкшие `LeaseRecord` (`now >= lease.expires_at`), зануляя их `proxy_secrets`, и обновляет сообщение в Telegram на «⌛ Сессия истекла».
+- Повторный опрос `GET /status` до вызова `POST /session/{id}/ack` идемпотентно возвращает зашифрованный `EncryptedEnvelope` (он был собран один раз под одноразовый `pk_c`, после чего открытый текст и `sk_s` уже занулены). Как только клиент вызывает `POST /session/{id}/ack`, конверт удаляется из памяти, а сессия переходит в `consumed` (последующие запросы статуса получают `410`).
 
 ## Маршруты
 
 | Метод и путь | Обработчик | Что делает |
 | --- | --- | --- |
-| `POST /api/v1/session/init` | `init_session` | Аутентификация, лимиты, создание сессии, запрос одобрения |
-| `GET /api/v1/session/status/{id}` | `get_status` | Чтение состояния; при `approved` — перешифровка и выдача |
+| `POST /api/v1/session/init` | `init_session` | Аутентификация, чтение заголовка `HCL1`, создание сессии, запрос одобрения |
+| `GET /api/v1/session/status/{id}` | `get_status` | Чтение состояния; при `approved` — выдача зашифрованного конверта |
+| `POST /api/v1/session/{id}/ack` | `ack_session` | CAS `approved → consumed`, удаление конверта из памяти |
 | `DELETE /api/v1/session/{id}` | `cancel_session` | CAS в `cancelled`, снятие клавиатуры |
+| `ANY /proxy/{route}/{*path}` | `proxy_request` | Проверка `lease_token` и IP, подстановка `proxy_secrets`, потоковое проксирование |
 | `GET /api/v1/health` | `health` | `200 {"status":"ok"}` без аутентификации и без версии |
 | `GET /metrics` | `metrics` | Только на loopback-листенере; вне `bind`-адреса |
 
@@ -80,25 +103,36 @@ pub struct SessionStore {
 ### Порядок обработки `init`
 
 1. Разобрать тело с `#[serde(deny_unknown_fields)]`. Токен в заголовке и в теле при расхождении — `400 invalid_request`.
-2. Найти профиль. Нет профиля или Argon2id не сошёлся — одинаковый `401 invalid_credentials` (перечисление тенантов невозможно).
-3. Проверить `enabled` и `allowed_cidrs`. Оба отказа маппятся в `403 client_disabled` с разными `message`: коды ошибок — грубый контракт, детализация живёт в сообщении, поведение клиента одинаково (не ретраить).
+2. Вычислить `BLAKE3("hcl/v1/auth-token\0" || auth_token)` и найти профиль. Если профиля нет — выполнить холостое сравнение `ConstantTimeEq` с нулевым буфером; если профиль есть — сравнить с `auth_token_hash` через `ConstantTimeEq`. Оба отказа дают одинаковый `401 invalid_credentials` за одинаковое время (перечисление тенантов и CPU/RAM DoS невозможны).
+3. Проверить `enabled` и `allowed_cidrs`. Оба отказа маппятся в `403 client_disabled` с разными `message`.
 4. Проверить лимит `init` на профиль (внутри обработчика, по `client_id`) и на IP (слой middleware).
 5. Проверить `max_pending_sessions`: атомарный инкремент, при превышении — `409 session_already_pending` без создания записи.
-6. Сгенерировать `session_id`, `kdf_salt`, `approval_ref`, эфемерную пару `(sk_s, pk_s)`.
-7. Вывести `shared` и проверить `was_contributory()`; низкопорядковая точка — `422 invalid_public_key`, счётчик уменьшается.
-8. Вставить запись в состоянии `pending`.
-9. `approval.request(...)` с таймаутом 5 с. Успех — `202`; ошибка канала — CAS в `cancelled`, `503 approval_channel_unavailable` с `Retry-After`.
-10. Занулить `shared` и временные буферы; `sk_s` остаётся в записи до терминального перехода.
+6. Прочитать 44-байтный заголовок `HCL1` из `vault_file_path` (без расшифровки тела) и извлечь `direct_count` и `proxy_count`.
+7. Сгенерировать `session_id`, `kdf_salt`, `approval_ref`, эфемерную пару `(sk_s, pk_s)`.
+8. Вывести `shared` и проверить `was_contributory()`; низкопорядковая точка — `422 invalid_public_key`, счётчик уменьшается.
+9. Вставить запись в состоянии `pending`.
+10. `approval.request(...)` с таймаутом 5 с (передавая `direct_count` и `proxy_count`). Успех — `202`; ошибка канала — CAS в `cancelled`, `503 approval_channel_unavailable` с `Retry-After`.
+11. Занулить `shared` и временные буферы; `sk_s` остаётся в записи до перехода в `approved`.
 
-Vault на этом шаге **не** расшифровывается: ключ тенанта не должен попадать в память, пока человек не решил.
+Vault на этом шаге **не** расшифровывается: ключ тенанта не попадает в память, пока человек не решил.
 
-### Порядок обработки `status`
+### Порядок обработки `status` и `ack`
 
-1. Аутентификация по Bearer, поиск профиля, поиск сессии в пространстве `client_id`.
+1. Аутентификация по Bearer (BLAKE3-256 + `ConstantTimeEq`), поиск профиля, поиск сессии в пространстве `client_id`.
 2. Нет сессии (или она чужая) — `404 session_not_found`.
 3. `pending` — `200` с `poll_after_ms`.
-4. `approved` — прочитать vault, расшифровать, собрать payload, зашифровать под KEK, занулить открытый текст, CAS в `consumed`, `200` с конвертом. Ошибка расшифровки vault — CAS в `expired`, `500 internal_error`, лог `severity=error` с `client_id` и `session_id_prefix`.
-5. `denied` — `200` с `decided_at`; `expired`/`cancelled` — `200` с соответствующим `state`; `consumed` — `410 session_closed`.
+4. `approved` — если `payload` ещё не собран (или был подготовлен в момент клика «Одобрить»), прочитать vault, расшифровать, сверить `direct_count`/`proxy_count`/`generation`, создать `LeaseRecord` в `LeaseStore` (если есть `proxy_routes`), зашифровать конверт под KEK, занулить открытый текст и `sk_s`, сохранить `EncryptedEnvelope` в записи сессии и отдать `200` с конвертом. При повторном `GET /status` до `ack` отдаётся тот же кэшированный `EncryptedEnvelope`.
+5. `POST /api/v1/session/{id}/ack` переводит `approved → consumed`, очищает `payload` в записи сессии и возвращает `204`.
+6. `denied` — `200` с `decided_at`; `expired`/`cancelled` — `200` с соответствующим `state`; `consumed` — `410 session_closed`.
+
+### Порядок обработки Secretless Egress Proxy (`ANY /proxy/{route}/{*path}`)
+
+1. Извлечь `lease_token` из `Authorization: Bearer <token>` или `X-Hcl-Lease-Token`. Вычислить `BLAKE3("hcl/v1/lease-token\0" || token)` и найти `LeaseRecord` в `LeaseStore`. Если не найден, истёк или `revoked == true` — `401 lease_expired_or_revoked`.
+2. Если `lease.bind_to_ip == true` и `peer_ip != lease.peer_ip` — `403 lease_ip_mismatch` и `warn` в лог.
+3. Проверить, что профиль в текущем `ClientRegistry` включён (`enabled == true`), маршрут `{route}` существует в `proxy_routes`, HTTP-метод входит в `allowed_methods`, а `/{path}` (после нормализации без `..`) начинается с `route.path_prefix`. При нарушении — `403 route_not_allowed`.
+4. Применить лимит `proxy_per_minute_per_lease`.
+5. Сформировать целевой URL `route.upstream_url.join(path)` с сохранением query-строки. Удалить заголовки `Authorization`, `X-Hcl-Lease-Token`, `Host` и hop-by-hop заголовки; подставить заголовок `route.inject_header` со значением `route.inject_format`, где `{secret}` заменён на `lease.proxy_secrets[&route.secret_key]`.
+6. Отправить запрос через `upstream_client` и стримить тело ответа (включая SSE `text/event-stream`) обратно клиенту без буферизации всего ответа в памяти. Если во время стриминга владелец нажимает «🛑 Отозвать сессию» в Telegram, `revoked` переключается в `true`, и поток принудительно закрывается.
 
 ## Работа с vault
 
@@ -126,6 +160,9 @@ pub struct ApprovalRequest {
     pub approval_ref: [u8; 16],
     pub hostname: Option<String>,
     pub peer_ip: std::net::IpAddr,
+    pub direct_secret_count: u16,
+    pub proxy_route_count: u16,
+    pub lease_ttl_seconds: u32,
     pub requested_at: std::time::SystemTime,
     pub expires_at: std::time::SystemTime,
 }
@@ -191,15 +228,16 @@ Prometheus-текст на отдельном loopback-листенере:
 
 | Команда | Назначение |
 | --- | --- |
-| `token new --client <id>` | Печатает новый `auth_token` один раз в `stdout` |
-| `vault create --client <id> --in <plain.json>` | Создаёт зашифрованный vault (атомарно, `0600`) |
-| `vault update --client <id> --in <plain.json>` | Перезаписывает, увеличивает `generation`, меняет `file_salt` |
-| `vault show-meta --client <id>` | Печатает заголовок контейнера: версия, `generation`, дата — без расшифровки |
+| `token new --client <id>` | Печатает новый `auth_token` один раз в `stdout`, а его `blake3$...`-хеш — в `stderr` |
+| `vault create --client <id> --stdin` | Читает JSON из `stdin` и создаёт зашифрованный vault (атомарно, `0600`) без файлов на диске |
+| `vault update --client <id> --stdin` | Перезаписывает vault из `stdin`, увеличивает `generation`, меняет `file_salt` и `nonce` |
+| `vault set --client <id> [--proxy \| --direct] <KEY>` | Интерактивно читает значение одного секрета без эха (`rpassword`) и обновляет контейнер |
+| `vault show-meta --client <id>` | Печатает 44-байтный заголовок контейнера (`version`, `generation`, `direct_count`, `proxy_count`) без расшифровки |
 | `rekey --old-key-env … --new-key-env …` | Перешифровка всех vault под новый мастер-ключ |
 | `check --config <path>` | Валидация конфига и проверка расшифровки каждого vault; код `0`/`2` для CI |
 | `serve` | Запуск сервиса (по умолчанию при отсутствии подкоманды) |
 
-Открытый JSON на входе `vault create/update` — ответственность администратора: CLI предупреждает в `stderr`, что файл не удалён, и не пытается его занулить (это чужой процесс).
+Приём открытого JSON через путь к файлу в CLI намеренно отсутствует: передача через `--stdin` или интерактивный `vault set` исключает оседание открытых секретов на файловой системе VPS и в истории shell.
 
 ## Тестирование
 
