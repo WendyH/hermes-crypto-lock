@@ -1,7 +1,7 @@
 ---
 id: hcl-configuration
 type: module-design
-title: Схемы конфигурации: ClientProfile, клиент, мастер-ключ
+title: "Схемы конфигурации: ClientProfile, клиент, мастер-ключ"
 status: draft
 parent: hcl-architecture
 depends-on:
@@ -33,6 +33,7 @@ tags:
 version: 1
 
 bind: "0.0.0.0:8443"
+metrics_bind: "127.0.0.1:9101"
 
 tls:
   cert_path: "/etc/hermes-crypto-lock/tls/fullchain.pem"
@@ -85,6 +86,9 @@ use std::path::PathBuf;
 pub struct ServerConfig {
     pub version: u16,
     pub bind: SocketAddr,
+    /// Отдельный loopback-листенер для `/metrics`; `None` — метрики не поднимаются.
+    #[serde(default)]
+    pub metrics_bind: Option<SocketAddr>,
     pub tls: TlsConfig,
     /// Общий бот. `None` допустим, только если у каждого профиля режим `dedicated`.
     #[serde(default)]
@@ -123,6 +127,28 @@ pub struct ClientProfile {
     pub session_ttl_seconds: u16,
     #[serde(default = "default_true")]
     pub enabled: bool,
+}
+
+```rust
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitsConfig {
+    #[serde(default = "default_init_per_client")]
+    pub init_per_minute_per_client: u32,
+    #[serde(default = "default_status_per_client")]
+    pub status_per_minute_per_client: u32,
+    #[serde(default = "default_init_per_ip")]
+    pub init_per_minute_per_ip: u32,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            init_per_minute_per_client: default_init_per_client(),
+            status_per_minute_per_client: default_status_per_client(),
+            init_per_minute_per_ip: default_init_per_ip(),
+        }
+    }
 }
 
 /// Гибридная маршрутизация из `hcl-architecture`:
@@ -220,9 +246,19 @@ pub struct ClientTlsConfig {
 
 /// base64url (без паддинга) от SHA-256 по DER SubjectPublicKeyInfo.
 pub struct SpkiPin([u8; 32]);
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogConfig {
+    #[serde(default = "default_log_level")]
+    pub level: String,
+    /// `None` — писать в кэш-каталог ОС (см. таблицу ниже).
+    #[serde(default)]
+    pub file: Option<PathBuf>,
+}
 ```
 
-`server_url` обязан иметь схему `https`; `http://` отвергается на этапе загрузки. `verify_platform_roots: false` допустимо только со сборкой `--features insecure-tls` и логируется на уровне `error` при каждом запуске.
+`server_url` обязан иметь схему `https`; `http://` отвергается на этапе загрузки. `verify_platform_roots: false` означает «использовать только встроенный набор корней `webpki-roots`», а не «не проверять цепочку»: отключить проверку сертификата через конфиг нельзя (см. `hcl-vault-client`).
 
 ## Переменные окружения
 
@@ -255,7 +291,7 @@ pub struct SpkiPin([u8; 32]);
 
 - Формат контейнера — `hcl-crypto-protocol`. Здесь важна только эксплуатация.
 - Файл создаётся CLI `hcl-server vault create --client <id> --in <plain.json>`: читает открытый JSON, шифрует, пишет атомарно (`tmp` + `rename`), выставляет `0600`. Открытый JSON на входе — ответственность администратора; CLI не удаляет его и предупреждает об этом в `stderr`.
-- Обновление: `hcl-server vault update --client <id> --in <plain.json>` увеличивает `generation` и меняет `kdf_salt`. Работающий сервер подхватывает новое содержимое со следующего чтения — кеша расшифрованного vault нет.
+- Обновление: `hcl-server vault update --client <id> --in <plain.json>` увеличивает `generation` и меняет `file_salt`. Работающий сервер подхватывает новое содержимое со следующего чтения — кеша расшифрованного vault нет.
 - Параллельная запись: CLI берёт эксклюзивную блокировку файла (`fs2`), сервер — разделяемую на время чтения; конфликт даёт `vault_busy` и ненулевой код CLI.
 - Путь берётся только из профиля; сервер не конструирует имена файлов сам, чтобы не появилось скрытого соглашения, расходящегося с конфигом.
 
@@ -269,13 +305,13 @@ pub struct SpkiPin([u8; 32]);
 
 ## Ротация мастер-ключа
 
-`hcl-server rekey --old-key-file <fd|env> --new-key-file <fd|env>`:
+`hcl-server rekey --old-key-env <VAR> --new-key-env <VAR>` — офлайн-операция, сервис должен быть остановлен:
 
-1. Останавливает приём выдачи (переводит сервер в `draining`, новые init получают `503`).
-2. Дожидается завершения активных сессий или их истечения (максимум `session_ttl_seconds`).
+1. Проверяет, что `HERMES_MASTER_KEY` с новым ключом валиден, а оба ключа различаются.
+2. Берёт эксклюзивную блокировку на каждый vault-файл; если файл заблокирован работающим сервером — `vault_busy` и код `1`, без частичной перешифровки.
 3. Для каждого профиля расшифровывает vault старым ключом, пишет новым (атомарно, `generation += 1`).
 4. Печатает отчёт: сколько файлов перешифровано, сколько пропущено, `stderr` — ошибки.
-5. Требует перезапуска сервера с новым `HERMES_MASTER_KEY`.
+5. Завершается; сервис запускается с новым `HERMES_MASTER_KEY`.
 
 Ротация не выполняется «на лету»: два мастер-ключа одновременно в памяти усложняют модель угроз без выигрыша для парка из десятков хостов.
 

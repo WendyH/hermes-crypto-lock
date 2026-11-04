@@ -39,7 +39,7 @@ offset  len     поле
 4       1       format_version = 0x01
 5       1       alg_id = 0x01            // AES-256-GCM + HKDF-SHA256
 6       2       reserved = 0x0000        // BE, обязан быть нулём
-8       16      kdf_salt                 // CSPRNG, на файл
+8       16      file_salt                // CSPRNG, на файл
 24      12      nonce                    // CSPRNG, на файл
 36      N+16    ciphertext || tag
 ```
@@ -47,7 +47,7 @@ offset  len     поле
 ```
 file_key = HKDF-SHA256(
     ikm  = master_key,                       // 32 байта из env, см. hcl-configuration
-    salt = kdf_salt,                          // 16 байт из заголовка
+    salt = file_salt,                         // 16 байт из заголовка
     info = "hcl/v1/vault-key/" || client_id,  // UTF-8
     L    = 32
 )
@@ -61,7 +61,7 @@ aad = magic || format_version || alg_id || reserved || client_id_utf8
 {"client_id":"hermes-win-prod-01","generation":1,"schema_version":1,"secrets":{"OPENAI_API_KEY":"sk-..."},"updated_at":"2026-02-11T12:00:00Z"}
 ```
 
-`client_id` входит и в `info` KDF, и в AAD: файл нельзя перенести на другого тенанта, даже если у атакующего есть доступ к конфигу и к диску. `generation` увеличивается при каждой перезаписи vault и используется только для аудита — протокол на него не опирается. `kdf_salt` меняется при каждой перезаписи, поэтому два поколения одного vault не делят file key.
+`client_id` входит и в `info` KDF, и в AAD: файл нельзя перенести на другого тенанта, даже если у атакующего есть доступ к конфигу и к диску. `generation` увеличивается при каждой перезаписи vault и используется только для аудита — протокол на него не опирается. `file_salt` меняется при каждой перезаписи, поэтому два поколения одного vault не делят file key. Имя `file_salt` выбрано намеренно: это не тот же `kdf_salt`, что в сессии (16 байт против 32, разное назначение).
 
 ## Жизненный цикл сессии
 
@@ -210,7 +210,7 @@ var  client_id                       // UTF-8, без завершающего �
 - Переход выполняется под мьютексом записи сессии, сравнением текущего состояния и записью (CAS). Первый победивший переход фиксирует исход; всё, что пришло позже, получает отказ.
 - `approved` → `consumed` происходит в том же обработчике, который сформировал ответ, до `flush` сокета. Второй запрос статуса видит `consumed` и получает `410`.
 - Sweeper проверяет `expires_at` раз в секунду. Если `now >= expires_at` и состояние `pending`/`approved`, сессия становится `expired`, `sk_s`, `payload` и `approval_ref` зануляются.
-- `cancelled` неотличим от `expired` для внешнего наблюдателя: оба отвечают `410 session_closed`.
+- `cancelled` неотличим от `expired` для внешнего наблюдателя: оба отдают `200` с `state: expired | cancelled`, и в обоих случаях payload отсутствует.
 
 Запись сессии (только RAM):
 
@@ -240,7 +240,8 @@ struct SessionRecord {
 | Уже есть `pending`-сессия | `409` | `session_already_pending` | Выход без повторов (не ретраится) |
 | Низкопорядковый `pk_c` | `422` | `invalid_public_key` | Немедленный выход |
 | Неизвестный `session_id` | `404` | `session_not_found` | Выход, диагностика в `stderr` |
-| Сессия закрыта (`consumed`/`expired`/`cancelled`) | `410` | `session_closed` | Выход |
+| Сессия уже выдана и закрыта (`consumed`) | `410` | `session_closed` | Выход |
+| Сессия истекла или отменена | `200` | `state: expired \| cancelled` | Выход |
 | Превышен лимит | `429` | `rate_limited` | Один retry по `Retry-After` |
 | Telegram недоступен при init | `503` | `approval_channel_unavailable` | Выход, сессия не создана |
 | Обрыв TLS/пин не совпал | — | — | Выход без ретраев: пин-фейл не лечится повтором |

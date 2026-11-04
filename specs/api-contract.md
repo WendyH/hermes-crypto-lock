@@ -278,7 +278,7 @@ components:
     SessionInitRequest:
       type: object
       additionalProperties: false
-      required: [client_id, auth_token, client_public_key]
+      required: [client_id, client_public_key]
       properties:
         client_id:
           type: string
@@ -287,6 +287,9 @@ components:
           type: string
           writeOnly: true
           pattern: '^hcl_v1_[A-Za-z0-9_-]{43}$'
+          description: |
+            Обязателен, если не передан `Authorization: Bearer`. При наличии обоих
+            значения должны совпадать, иначе `400 invalid_request`.
         client_public_key:
           type: string
           contentEncoding: base64url
@@ -356,6 +359,7 @@ components:
           approved: '#/components/schemas/StatusApproved'
           denied: '#/components/schemas/StatusDenied'
           expired: '#/components/schemas/StatusExpired'
+          cancelled: '#/components/schemas/StatusExpired'
 
     StatusPending:
       type: object
@@ -485,7 +489,7 @@ components:
 | `approved` + `payload` | `200` | Расшифровывает, печатает, завершается `0`; повторный опрос невозможен |
 | `denied` | `200` | Завершается с кодом отказа, `stdout` пуст |
 | `expired` / `cancelled` | `200` | Завершается с кодом таймаута |
-| — (`410 session_closed`) | `410` | Повторный опрос после выдачи или закрытия: завершается |
+| — (`410 session_closed`) | `410` | Повторный опрос после выдачи: завершается |
 
 Переходы состояний — в `hcl-crypto-protocol`; здесь зафиксировано только их отображение на HTTP. Правило, которое нельзя нарушать: `approved` — единственное состояние, при котором в ответе появляется `payload`, и оно выдаётся ровно один раз.
 
@@ -532,12 +536,14 @@ components:
 
 ## Пример обмена
 
+Значения `nonce`, `aad` и `ciphertext` усечены для читаемости; длины остальных полей соответствуют `pattern` из схемы.
+
 ```http
 POST /api/v1/session/init HTTP/1.1
 Host: vault.example.com:8443
 Content-Type: application/json
 
-{"client_id":"hermes-win-prod-01","auth_token":"hcl_v1_...","client_public_key":"q3V0...","platform":"windows","hostname":"WIN-DC01"}
+{"client_id":"hermes-win-prod-01","auth_token":"hcl_v1_...","client_public_key":"7Xk2mQ9pLr4sT6vW8yB0cD2eF4gH6iJ8kL0mN2oP4qR","platform":"windows","hostname":"WIN-DC01"}
 ```
 
 ```http
@@ -546,11 +552,11 @@ Content-Type: application/json
 Cache-Control: no-store
 X-Request-Id: 7f2a91c4e0b3
 
-{"session_id":"Tk9fR0VU...","server_public_key":"m1Xp...","kdf":{"alg":"HKDF-SHA256","salt":"c2FsdA..."},"aead":"AES-256-GCM","expires_at":"2026-02-11T12:03:03Z","poll_interval_ms":1000,"approval_channel":"telegram"}
+{"session_id":"7f2a91c4e0b3d7f2a91c4e0","server_public_key":"m1XpQ2hhbmdlTWVBcGxlYXNlQ2hhbmdlTWVBcGxlYXN","kdf":{"alg":"HKDF-SHA256","salt":"c2FsdFNhbHRTYWx0U2FsdFNhbHRTYWx0U2FsdFNhbHR"},"aead":"AES-256-GCM","expires_at":"2026-02-11T12:03:03Z","poll_interval_ms":1000,"approval_channel":"telegram"}
 ```
 
 ```http
-GET /api/v1/session/status/Tk9fR0VU... HTTP/1.1
+GET /api/v1/session/status/7f2a91c4e0b3d7f2a91c4e0 HTTP/1.1
 Authorization: Bearer hcl_v1_...
 ```
 
@@ -559,13 +565,14 @@ HTTP/1.1 200 OK
 Content-Type: application/json
 Cache-Control: no-store
 
-{"session_id":"Tk9fR0VU...","state":"approved","expires_at":"2026-02-11T12:03:03Z","payload":{"v":1,"alg":"AES-256-GCM","nonce":"3Jd...","aad":"SENMMS1TRVNTSU9O...","ciphertext":"Y6m..."}}
+{"session_id":"7f2a91c4e0b3d7f2a91c4e0","state":"approved","expires_at":"2026-02-11T12:03:03Z","payload":{"v":1,"alg":"AES-256-GCM","nonce":"3JdQ2hhbmdlTWU","aad":"SENMMS1TRVNTSU9OAAEdaGVybWVzLXdpbi1wcm9kLTAx...","ciphertext":"Y6mQ2hhbmdlTWVBcGxlYXNlQ2hhbmdlTWU..."}}
 ```
 
 ## Ошибки: что ретраить
 
 | Код | Повтор допустим | Обоснование |
 | --- | --- | --- |
+| `400 invalid_request` | нет | Дефект сборки запроса клиентом; повтор даст тот же `400` |
 | `429 rate_limited` | один раз, после `Retry-After` | Ограничение временное |
 | `503 approval_channel_unavailable` | один раз, после `Retry-After` | Telegram мог восстановиться; сессия не создана, повтор безопасен |
 | `500 internal_error` | один раз на `status`, не на `init` | Повтор `init` создал бы вторую сессию |
