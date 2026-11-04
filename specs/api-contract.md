@@ -15,19 +15,20 @@ tags:
 
 # API-контракт
 
-Четыре операции, один формат ошибки, base64url во всех бинарных полях. Контракт описывает только провод: смысл полей и их криптографическая роль — в `hcl-crypto-protocol`, допустимые значения конфигурации — в `hcl-configuration`.
+Шесть операций (управление сессией выдачи + Secretless Egress Proxy + health), один формат ошибки, base64url во всех бинарных полях. Контракт описывает только провод: смысл полей и их криптографическая роль — в `hcl-crypto-protocol`, допустимые значения конфигурации — в `hcl-configuration`.
 
 ## OpenAPI 3.1
 
 ```yaml
 openapi: 3.1.0
 info:
-  title: Hermes Crypto Lock — Session API
+  title: Hermes Crypto Lock — Session & Secretless Egress Proxy API
   version: 1.0.0
-  summary: Выдача секретов с подтверждением в Telegram
+  summary: Выдача секретов с подтверждением в Telegram и проксирование внешних API
   description: |
-    Wire-контракт для vault-client. Шифрование payload выполняется под эфемерный
-    X25519-ключ клиента; сервер не возвращает открытый текст никогда.
+    Wire-контракт для vault-client и Hermes Agent. Шифрование конверта выполняется
+    под эфемерный X25519-ключ клиента; внешние API-ключи в режиме `proxy` никогда не
+    покидают сервер и подставляются на маршруте `/proxy/{route}/{path}`.
     Семантика состояний и раскладка AAD — в спеке hcl-crypto-protocol.
 servers:
   - url: https://vault.example.com:8443
@@ -83,9 +84,10 @@ paths:
       operationId: getSessionStatus
       summary: Опросить состояние сессии и получить конверт
       description: |
-        Возвращает текущее состояние. При `state=approved` ответ содержит конверт,
-        после чего сессия немедленно становится `consumed`; повторный запрос даёт
-        `410 session_closed`.
+        Возвращает текущее состояние. При `state=approved` ответ содержит зашифрованный
+        конверт и остаётся идемпотентным при сетевых повторах до тех пор, пока клиент
+        не вызовет `POST /api/v1/session/{session_id}/ack` (или не истечёт `expires_at`),
+        после чего сессия переходит в `consumed` и возвращает `410 session_closed`.
       security:
         - bearerAuth: []
       parameters:
@@ -111,13 +113,35 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /api/v1/session/{session_id}/ack:
+    post:
+      operationId: ackSession
+      summary: Подтвердить получение и расшифровку конверта
+      description: |
+        Переводит `approved`-сессию в терминальное состояние `consumed` и немедленно
+        удаляет зашифрованный конверт из памяти сервера. Идемпотентен: повторный вызов
+        на уже подтверждённой сессии возвращает `204`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '204':
+          description: Конверт уничтожен, сессия переведена в consumed
+        '401':
+          $ref: '#/components/responses/InvalidCredentials'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '409':
+          $ref: '#/components/responses/InvalidRequest'
+
   /api/v1/session/{session_id}:
     delete:
       operationId: cancelSession
       summary: Отменить ожидающую сессию
       description: |
         Идемпотентная отмена. Клиент вызывает её при прерывании ожидания, чтобы
-        одобрение не пришло в пустоту. Уже открытый payload не отменяется.
+        одобрение не пришло в пустоту. Уже подтверждённая (`consumed`) сессия не отменяется.
       security:
         - bearerAuth: []
       parameters:
@@ -129,6 +153,61 @@ paths:
           $ref: '#/components/responses/InvalidCredentials'
         '404':
           $ref: '#/components/responses/SessionNotFound'
+
+  /proxy/{route}/{path}:
+    parameters:
+      - name: route
+        in: path
+        required: true
+        description: Имя маршрута из `proxy_routes` профиля (например, `openai`)
+        schema:
+          type: string
+          pattern: '^[a-z0-9_-]{2,32}$'
+      - name: path
+        in: path
+        required: true
+        description: Относительный путь на целевом API (должен начинаться с `path_prefix` маршрута)
+        schema:
+          type: string
+          minLength: 1
+    post:
+      operationId: proxyPost
+      summary: Потоковый вызов внешнего API через Secretless Egress Proxy
+      description: |
+        Принимает `Authorization: Bearer <lease_token>`, проверяет срок действия лиза,
+        IP-адрес хоста и разрешённый префикс пути, заменяет заголовок авторизации
+        на реальный секрет из vault и проксирует запрос/ответ (включая `text/event-stream`).
+      security:
+        - leaseBearerAuth: []
+      responses:
+        '200':
+          description: Потоковый ответ целевого API (JSON или SSE `text/event-stream`)
+        '401':
+          $ref: '#/components/responses/InvalidCredentials'
+        '403':
+          $ref: '#/components/responses/ClientDisabled'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          $ref: '#/components/responses/InvalidRequest'
+    get:
+      operationId: proxyGet
+      summary: GET-запрос к внешнему API через Secretless Egress Proxy
+      security:
+        - leaseBearerAuth: []
+      responses:
+        '200':
+          description: Ответ целевого API
+        '401':
+          $ref: '#/components/responses/InvalidCredentials'
+        '403':
+          $ref: '#/components/responses/ClientDisabled'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 
   /api/v1/health:
     get:
@@ -155,9 +234,16 @@ components:
       type: http
       scheme: bearer
       description: |
-        `auth_token` клиента в заголовке `Authorization`. Для `init` допускается
-        передача в теле запроса; при наличии обоих значение в заголовке должно
-        совпадать с телом, иначе `400 invalid_request`.
+        `auth_token` клиента (`hcl_v1_...`) в заголовке `Authorization`. Для `init`
+        допускается передача в теле запроса; при наличии обоих значение в заголовке
+        должно совпадать с телом, иначе `400 invalid_request`.
+    leaseBearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        Временный `lease_token` (`hcl_lease_...`), выданный при одобрении сессии.
+        Передаётся в `Authorization: Bearer <lease_token>` или `X-Hcl-Lease-Token`
+        при обращении к `/proxy/{route}/{path}` и никогда не пробрасывается во внешний API.
 
   headers:
     XRequestId:
@@ -465,6 +551,9 @@ components:
               enum:
                 - invalid_request
                 - invalid_credentials
+                - lease_expired_or_revoked
+                - lease_ip_mismatch
+                - route_not_allowed
                 - client_disabled
                 - session_not_found
                 - session_already_pending
@@ -472,6 +561,7 @@ components:
                 - invalid_public_key
                 - rate_limited
                 - approval_channel_unavailable
+                - upstream_unavailable
                 - internal_error
             message:
               type: string
@@ -486,19 +576,20 @@ components:
 | `state` в ответе | HTTP | Что делает клиент |
 | --- | --- | --- |
 | `pending` | `200` | Спит `poll_after_ms` и опрашивает снова |
-| `approved` + `payload` | `200` | Расшифровывает, печатает, завершается `0`; повторный опрос невозможен |
+| `approved` + `payload` | `200` | Расшифровывает, печатает в `stdout`, отправляет `POST /session/{id}/ack`, завершается `0` |
 | `denied` | `200` | Завершается с кодом отказа, `stdout` пуст |
 | `expired` / `cancelled` | `200` | Завершается с кодом таймаута |
-| — (`410 session_closed`) | `410` | Повторный опрос после выдачи: завершается |
+| — (`410 session_closed`) | `410` | Опрос после `ack`: завершается |
 
-Переходы состояний — в `hcl-crypto-protocol`; здесь зафиксировано только их отображение на HTTP. Правило, которое нельзя нарушать: `approved` — единственное состояние, при котором в ответе появляется `payload`, и оно выдаётся ровно один раз.
+Переходы состояний — в `hcl-crypto-protocol`; здесь зафиксировано только их отображение на HTTP. Правило, которое нельзя нарушать: `approved` — единственное состояние, при котором в ответе появляется `payload`; конверт кэшируется в зашифрованном виде до вызова `ack` (или `expires_at`), чтобы обрыв TCP-соединения не приводил к потере уже одобренной выдачи.
 
 ## Аутентификация
 
 - `init` принимает `auth_token` в теле **или** в `Authorization: Bearer`. Если переданы оба и они различаются — `400 invalid_request`, а не «победил заголовок»: расхождение означает ошибку сборки конфига.
-- `status` и `DELETE` принимают токен только в заголовке. Токен никогда не попадает в URL, в query и в логи доступа.
-- Проверка токена — Argon2id по `auth_token_hash` профиля. Неизвестный `client_id` и неверный токен дают одинаковый `401 invalid_credentials`, чтобы нельзя было перечислить тенантов.
-- `404 session_not_found` возвращается только после успешной аутентификации: сессия ищется в пространстве `client_id` из токена, поэтому чужой `session_id` неотличим от несуществующего.
+- `status`, `ack` и `DELETE` принимают `auth_token` только в заголовке `Authorization: Bearer`.
+- `/proxy/{route}/{*path}` принимает `lease_token` в `Authorization: Bearer <lease_token>` (или в заголовке `X-Hcl-Lease-Token`, если стандартный SDK клиента кладёт `lease_token` как API-ключ в другой заголовок — например, `x-api-key` для Anthropic). Перед отправкой запроса во внешний API сервер **удаляет** `lease_token` и подставляет реальный секрет согласно `inject_header` / `inject_format` маршрута.
+- Проверка `auth_token` и `lease_token` — доменный `BLAKE3-256` и сравнение через `subtle::ConstantTimeEq`. Неизвестный `client_id` и неверный токен дают одинаковый `401 invalid_credentials`, чтобы нельзя было перечислить тенантов.
+- При несовпадении IP-адреса запроса к `/proxy` с IP, для которого был выпущен лиз (`bind_lease_to_peer_ip: true`), возвращается `403 lease_ip_mismatch`; при истёкшем или отозванном кнопкой в Telegram лизе — `401 lease_expired_or_revoked`.
 
 ## Кодирование и канонизация
 
@@ -523,6 +614,7 @@ components:
 | `init` | 10/мин | `client_id` | `429 rate_limited` |
 | `init` | 20/мин | адрес пира | `429 rate_limited` |
 | `status` | 60/мин | `client_id` | `429 rate_limited` |
+| `/proxy/*` | 300/мин (`proxy_per_minute_per_lease`) | `lease_id` | `429 rate_limited` |
 | Параллельные сессии | `max_pending_sessions` (1) | `client_id` | `409 session_already_pending` |
 
 Ответ `429` содержит `Retry-After`; клиент делает не более одного повтора на запрос, после чего завершается с кодом сетевой ошибки.
