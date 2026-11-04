@@ -32,6 +32,7 @@ tags:
 ```yaml
 version: 1
 
+public_base_url: "https://vault.example.com:8443"
 bind: "0.0.0.0:8443"
 metrics_bind: "127.0.0.1:9101"
 
@@ -46,11 +47,12 @@ limits:
   init_per_minute_per_client: 10
   status_per_minute_per_client: 60
   init_per_minute_per_ip: 20
+  proxy_per_minute_per_lease: 300
 
 clients:
   - client_id: "hermes-win-prod-01"
-    description: "Windows Server 2019, DC-01"
-    auth_token_hash: "argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$aGFzaA"
+    description: "Windows Server 2019, DC-01 (чужие админы)"
+    auth_token_hash: "blake3$7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069"
     vault_file_path: "/var/lib/hermes-crypto-lock/vaults/hermes-win-prod-01.vault"
     telegram:
       mode: shared
@@ -60,10 +62,27 @@ clients:
     allowed_cidrs: ["203.0.113.0/24"]
     max_pending_sessions: 1
     session_ttl_seconds: 120
+    lease_ttl_seconds: 28800
+    bind_lease_to_peer_ip: true
+    proxy_routes:
+      openai:
+        upstream_url: "https://api.openai.com"
+        secret_key: "OPENAI_API_KEY"
+        inject_header: "Authorization"
+        inject_format: "Bearer {secret}"
+        path_prefix: "/v1/"
+        allowed_methods: ["GET", "POST"]
+      anthropic:
+        upstream_url: "https://api.anthropic.com"
+        secret_key: "ANTHROPIC_API_KEY"
+        inject_header: "x-api-key"
+        inject_format: "{secret}"
+        path_prefix: "/v1/"
+        allowed_methods: ["POST"]
     enabled: true
 
   - client_id: "hermes-mac-design"
-    auth_token_hash: "argon2id$v=19$m=65536,t=3,p=4$YW5vdGhlcnNhbHQ$YW5vdGhlcmhhc2g"
+    auth_token_hash: "blake3$3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b"
     vault_file_path: "/var/lib/hermes-crypto-lock/vaults/hermes-mac-design.vault"
     telegram:
       mode: dedicated
@@ -72,6 +91,7 @@ clients:
     approver_ids: [222222222, 333333333]
     max_pending_sessions: 1
     session_ttl_seconds: 90
+    lease_ttl_seconds: 14400
 ```
 
 ### Модели Rust
@@ -85,6 +105,8 @@ use std::path::PathBuf;
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     pub version: u16,
+    /// Публичный HTTPS URL этого сервера, из которого формируются `base_url` прокси-маршрутов.
+    pub public_base_url: url::Url,
     pub bind: SocketAddr,
     /// Отдельный loopback-листенер для `/metrics`; `None` — метрики не поднимаются.
     #[serde(default)]
@@ -113,7 +135,7 @@ pub struct ClientProfile {
     pub client_id: ClientId,
     #[serde(default)]
     pub description: Option<String>,
-    /// PHC-строка Argon2id. Открытый токен сервер не хранит и не восстанавливает.
+    /// Строка `blake3$<64 hex>` от `BLAKE3("hcl/v1/auth-token\0" || auth_token)`.
     pub auth_token_hash: String,
     pub vault_file_path: PathBuf,
     pub telegram: TelegramRouting,
@@ -125,11 +147,38 @@ pub struct ClientProfile {
     pub max_pending_sessions: u8,
     #[serde(default = "default_ttl")]
     pub session_ttl_seconds: u16,
+    /// Время жизни выданного `lease_token` для Secretless Egress Proxy (по умолчанию 28800 с = 8 ч).
+    #[serde(default = "default_lease_ttl")]
+    pub lease_ttl_seconds: u32,
+    /// Жёстко привязывать `lease_token` к IP-адресу хоста, с которого пришёл `init`.
+    #[serde(default = "default_true")]
+    pub bind_lease_to_peer_ip: bool,
+    /// Именованные декларативные маршруты Egress Proxy (`route_name -> UpstreamRoute`).
+    #[serde(default)]
+    pub proxy_routes: std::collections::BTreeMap<String, UpstreamRoute>,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
 
-```rust
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamRoute {
+    /// Базовый HTTPS URL целевого API (например, `https://api.openai.com`). Только `https://`.
+    pub upstream_url: url::Url,
+    /// Имя ключа из `proxy_secrets` в vault-файле этого тенанта.
+    pub secret_key: String,
+    /// Заголовок, который `vault-server` подставляет в запрос к внешнему API (например, `Authorization`).
+    pub inject_header: String,
+    /// Шаблон значения заголовка с плейсхолдером `{secret}` (например, `Bearer {secret}`).
+    pub inject_format: String,
+    /// Разрешённый префикс пути (например, `/v1/`); запросы вне префикса отвергаются с `403`.
+    #[serde(default = "default_slash")]
+    pub path_prefix: String,
+    /// Разрешённые HTTP-методы (по умолчанию `["GET", "POST"]`).
+    #[serde(default = "default_methods")]
+    pub allowed_methods: Vec<String>,
+}
+
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LimitsConfig {
@@ -139,6 +188,8 @@ pub struct LimitsConfig {
     pub status_per_minute_per_client: u32,
     #[serde(default = "default_init_per_ip")]
     pub init_per_minute_per_ip: u32,
+    #[serde(default = "default_proxy_per_lease")]
+    pub proxy_per_minute_per_lease: u32,
 }
 
 impl Default for LimitsConfig {
@@ -147,6 +198,7 @@ impl Default for LimitsConfig {
             init_per_minute_per_client: default_init_per_client(),
             status_per_minute_per_client: default_status_per_client(),
             init_per_minute_per_ip: default_init_per_ip(),
+            proxy_per_minute_per_lease: default_proxy_per_lease(),
         }
     }
 }
@@ -187,7 +239,7 @@ impl TelegramRouting {
 | Поле | Тип | Обязательное | Валидация | Смысл |
 | --- | --- | --- | --- | --- |
 | `client_id` | `ClientId(String)` | да | `^[a-z0-9][a-z0-9._-]{2,63}$`, уникален в файле | Ключ тенанта; входит в KDF и AAD |
-| `auth_token_hash` | `String` | да | префикс `argon2id$`, параметры не ниже объявленных | Проверка `auth_token` клиента |
+| `auth_token_hash` | `String` | да | `^blake3\$[0-9a-f]{64}$` | Проверка `auth_token` клиента за константное время |
 | `vault_file_path` | `PathBuf` | да | абсолютный, существует, читается, `0600` | Зашифрованный контейнер тенанта |
 | `telegram.mode` | `shared \| dedicated` | да | `dedicated` требует непустой `bot_token` | Канал одобрения |
 | `telegram.chat_id` | `i64` | да | для групп/каналов `<= -1000000000000` | Куда слать запрос |
@@ -195,8 +247,11 @@ impl TelegramRouting {
 | `approver_ids` | `Vec<i64>` | да | непустой, уникальные | Кто вправе решать |
 | `allowed_cidrs` | `Vec<IpNet>` | нет | пусто = без ограничения по IP | Источник запроса |
 | `max_pending_sessions` | `u8` | нет | `1..=3`, по умолчанию `1` | Параллельные запросы тенанта |
-| `session_ttl_seconds` | `u16` | нет | `30..=300`, по умолчанию `120` | Время жизни сессии |
-| `enabled` | `bool` | нет | — | Отзыв доступа без удаления профиля |
+| `session_ttl_seconds` | `u16` | нет | `30..=300`, по умолчанию `120` | Время жизни сессии рукопожатия |
+| `lease_ttl_seconds` | `u32` | нет | `300..=86400`, по умолчанию `28800` (8 ч) | Время жизни прокси-лиза (`lease_token`) |
+| `bind_lease_to_peer_ip` | `bool` | нет | по умолчанию `true` | Отказывать в проксировании, если IP запроса к `/proxy` не совпадает с IP `init` |
+| `proxy_routes` | `BTreeMap<String, UpstreamRoute>` | нет | ключ `^[a-z0-9_-]{2,32}$`, `upstream_url` только `https://`, `secret_key` присутствует в `proxy_secrets` vault-файла | Декларативные маршруты Secretless Egress Proxy |
+| `enabled` | `bool` | нет | — | Отзыв доступа и всех активных лизов без удаления профиля |
 
 ### Конфиг клиента
 
@@ -287,21 +342,22 @@ pub struct LogConfig {
 
 Каталог создаётся с правами `0700`, файл — `0600`. Ротация: 1 МиБ, 3 файла, при переполнении — перезапись старейшего (`tracing-appender::rolling::never` + собственный счётчик, либо `tracing-appender` с `Rotation::NEVER` и внешний `logrotate` на Linux). При недоступности каталога логи уходят в `stderr`, выдача продолжается.
 
-## Vault-файлы: создание, права, ротация
+## Vault-файлы: создание, права, ротация без открытых файлов на диске
 
-- Формат контейнера — `hcl-crypto-protocol`. Здесь важна только эксплуатация.
-- Файл создаётся CLI `hcl-server vault create --client <id> --in <plain.json>`: читает открытый JSON, шифрует, пишет атомарно (`tmp` + `rename`), выставляет `0600`. Открытый JSON на входе — ответственность администратора; CLI не удаляет его и предупреждает об этом в `stderr`.
-- Обновление: `hcl-server vault update --client <id> --in <plain.json>` увеличивает `generation` и меняет `file_salt`. Работающий сервер подхватывает новое содержимое со следующего чтения — кеша расшифрованного vault нет.
+- Формат контейнера — `hcl-crypto-protocol` (44-байтный заголовок `HCL1` с открытыми аутентифицированными полями `direct_count`, `proxy_count`, `generation`). Здесь важна только эксплуатация.
+- Чтобы секреты никогда не касались диска VPS в открытом виде, админский CLI **не принимает путь к открытому файлу** — JSON подаётся через `stdin` (`hcl-server vault create --client <id> --stdin`) либо один ключ задаётся интерактивно без эха (`hcl-server vault set --client <id> --proxy OPENAI_API_KEY` или `--direct LOCAL_DB_PASS`).
+- Запись выполняется атомарно (`tmp` в том же каталоге + `fsync` + `rename`) с правами `0600`.
+- Обновление: `hcl-server vault update --client <id> --stdin` (или `vault set`) увеличивает `generation`, пересчитывает `direct_count`/`proxy_count` и меняет `file_salt` и `nonce`. Работающий сервер подхватывает новое содержимое со следующего чтения — кеша расшифрованного vault нет.
 - Параллельная запись: CLI берёт эксклюзивную блокировку файла (`fs2`), сервер — разделяемую на время чтения; конфликт даёт `vault_busy` и ненулевой код CLI.
 - Путь берётся только из профиля; сервер не конструирует имена файлов сам, чтобы не появилось скрытого соглашения, расходящегося с конфигом.
 
-## Токены аутентификации
+## Токены аутентификации и прокси-лизы
 
-- Формат: `hcl_v1_` + base64url (без паддинга) от 32 случайных байт — 43 символа, 256 бит энтропии.
-- Генерация: `hcl-server token new --client <id>`. Открытый токен печатается в `stdout` администраторской команды **один раз**; в лог не попадает.
-- Хранение на сервере: только `auth_token_hash` (Argon2id PHC).
-- Отзыв: удалить профиль или заменить `auth_token_hash` (например, на хеш нового токена). Файл конфигурации перечитывается вотчером (см. ниже), сервер перестаёт принимать старый токен без перезапуска.
-- На хосте токен лежит в `vault.yaml` открытым текстом — это неизбежная плата за неинтерактивный старт. Смягчение: ACL `0600`, отдельный `client_id` на хост, отзыв без простоя.
+- Формат `auth_token`: `hcl_v1_` + base64url (без паддинга) от 32 случайных байт — 43 символа, 256 бит энтропии.
+- Формат `lease_token`: `hcl_lease_` + base64url (без паддинга) от 32 случайных байт — выдаётся сервером при одобрении сессии и живёт только в RAM (`LeaseStore`).
+- Генерация `auth_token`: `hcl-server token new --client <id>`. Открытый токен печатается в `stdout` администраторской команды **один раз**, а в `stderr` — готовая строка `blake3$<hex>` для вставки в `server.yaml`.
+- Хранение на сервере: только `auth_token_hash` (`blake3$<hex>` от `BLAKE3("hcl/v1/auth-token\0" || token)`).
+- Отзыв: удалить профиль, выставить `enabled: false` или заменить `auth_token_hash`. При перезагрузке конфига сервер перестаёт принимать старый `auth_token` **и немедленно удаляет все активные `lease_token` этого профиля из `LeaseStore`**, а для точечного отзыва одной сессии без смены конфига используется кнопка «🛑 Отозвать сессию» в Telegram.
 
 ## Ротация мастер-ключа
 
@@ -323,8 +379,9 @@ pub struct LogConfig {
 | --- | --- |
 | `version == 1` | `exit 2` с указанием поля |
 | `client_id` уникален и соответствует regex | `exit 2` |
-| `auth_token_hash` парсится как Argon2id PHC | `exit 2` |
-| `vault_file_path` существует, читается, расшифровывается мастер-ключом | `exit 2` (проверка расшифровки на старте) |
+| `auth_token_hash` парсится как `blake3$<64 hex>` | `exit 2` |
+| `vault_file_path` существует, читается, расшифровывается мастер-ключом, а все `proxy_routes.*.secret_key` присутствуют в `proxy_secrets` | `exit 2` (проверка расшифровки и целостности маршрутов на старте) |
+| `public_base_url` и все `proxy_routes.*.upstream_url` используют схему `https://` | `exit 2` |
 | `approver_ids` непуст | `exit 2` |
 | Каждый `shared`-профиль имеет `telegram_shared_bot_token` | `exit 2` |
 | Два профиля не используют один `vault_file_path` | `exit 2` |

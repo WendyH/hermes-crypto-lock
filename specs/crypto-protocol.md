@@ -23,25 +23,30 @@ tags:
 | KDF | HKDF-SHA256 (RFC 5869) | salt — 32 случайных байта, info — строка домена, L = 32 | `hkdf` + `sha2` |
 | AEAD секрета | AES-256-GCM | 256-битный ключ, 96-битный nonce, 128-битный тег | `aes-gcm` 0.10 |
 | AEAD vault-файла | AES-256-GCM | тот же примитив, отдельный file key | `aes-gcm` 0.10 |
-| Хеш токена | Argon2id | `m = 65536 KiB, t = 3, p = 4`, соль 16 байт | `argon2` 0.5 |
+| Хеш токена (`auth_token`, `lease_token`) | BLAKE3-256 + `ConstantTimeEq` | 32-байтный дайджест с доменным префиксом | `blake3` 1.5 + `subtle` 2.6 |
 | CSPRNG | `OsRng` | Только он, никаких `thread_rng` для ключей и nonce | `rand_core` / `getrandom` |
 | Зануление | `zeroize` | `ZeroizeOnDrop`, volatile-запись без `#[inline]`-элизии | `zeroize` 1.8 |
 
 Выбор X25519 вместо RSA-4096-OAEP зафиксирован в `hcl-goal`: эфемерная пара на сессию даёт forward secrecy (компрометация долгоживущего ключа не раскрывает прошлые выдачи), ключ занимает 32 байта вместо килобайт DER, а генерация на Windows Server 2019 не требует секунд. RSA-ветки в протоколе нет — это осознанный отказ, а не недоделка.
 
+Выбор BLAKE3-256 вместо Argon2id для `auth_token` и `lease_token` обусловлен энтропией входа: оба токена генерируются CSPRNG (`OsRng`) и несут 256 бит случайности, а не выбираются человеком. Медленный KDF (64 МиБ на запрос) не увеличивает стойкость 256-битного ключа, но создаёт тривиальный вектор CPU/OOM DoS при опросе статуса и попытках подбора `client_id`. Доменное хеширование `BLAKE3("hcl/v1/auth-token\0" || token)` и сравнение за константное время (`subtle::ConstantTimeEq`) работают за микросекунды без аллокаций и исключают тайминг-оракул существования профиля (при неизвестном `client_id` сервер считает хеш и сравнивает с фиктивным буфером).
+
 ## Формат vault-файла на сервере
 
-Vault — это AEAD-контейнер, а не структура на диске. Сервер не хранит секреты иначе.
+Vault — это AEAD-контейнер с открытым аутентифицированным заголовком. Метаданные счётчиков (`generation`, `direct_count`, `proxy_count`) лежат в заголовке и входят в AAD: это позволяет `vault-server` на шаге `init` прочитать состав vault для Telegram-сообщения **без расшифровки секретов в память**, а при расшифровке на шаге `approved` — гарантировать, что счётчики не были подменены на диске.
 
 ```
 offset  len     поле
 0       4       magic = "HCL1"
 4       1       format_version = 0x01
 5       1       alg_id = 0x01            // AES-256-GCM + HKDF-SHA256
-6       2       reserved = 0x0000        // BE, обязан быть нулём
-8       16      file_salt                // CSPRNG, на файл
-24      12      nonce                    // CSPRNG, на файл
-36      N+16    ciphertext || tag
+6       2       direct_count             // u16 BE: число direct-секретов
+8       2       proxy_count              // u16 BE: число proxy-секретов
+10      2       reserved = 0x0000        // u16 BE, обязан быть нулём
+12      4       generation               // u32 BE: монотонный номер поколения (>= 1)
+16      16      file_salt                // CSPRNG, на файл и поколение
+32      12      nonce                    // CSPRNG, на файл и поколение
+44      N+16    ciphertext || tag
 ```
 
 ```
@@ -52,16 +57,17 @@ file_key = HKDF-SHA256(
     L    = 32
 )
 
-aad = magic || format_version || alg_id || reserved || client_id_utf8
+header_meta = magic || format_version || alg_id || direct_count || proxy_count || reserved || generation
+aad = header_meta || client_id_utf8
 ```
 
-Открытый текст vault — канонический JSON (`BTreeMap` для `secrets`, без пробелов, UTF-8):
+Открытый текст vault — канонический JSON (`BTreeMap` для `direct_secrets` и `proxy_secrets`, без пробелов, UTF-8):
 
 ```json
-{"client_id":"hermes-win-prod-01","generation":1,"schema_version":1,"secrets":{"OPENAI_API_KEY":"sk-..."},"updated_at":"2026-02-11T12:00:00Z"}
+{"client_id":"hermes-win-prod-01","direct_secrets":{"LOCAL_DB_PASS":"..."},"generation":1,"proxy_secrets":{"OPENAI_API_KEY":"sk-..."},"schema_version":1,"updated_at":"2026-02-11T12:00:00Z"}
 ```
 
-`client_id` входит и в `info` KDF, и в AAD: файл нельзя перенести на другого тенанта, даже если у атакующего есть доступ к конфигу и к диску. `generation` увеличивается при каждой перезаписи vault и используется только для аудита — протокол на него не опирается. `file_salt` меняется при каждой перезаписи, поэтому два поколения одного vault не делят file key. Имя `file_salt` выбрано намеренно: это не тот же `kdf_salt`, что в сессии (16 байт против 32, разное назначение).
+После расшифровки сервер обязан сверить, что `direct_secrets.len() == direct_count`, `proxy_secrets.len() == proxy_count` и поле `generation` в JSON совпадает с заголовком; расхождение считается повреждением контейнера (`500 internal_error`). `direct_secrets` предназначены для перешифровки клиенту, а `proxy_secrets` используются **только внутри `vault-server`** для подстановки в `UpstreamRoute` и никогда не попадают в клиентский конверт.
 
 ## Жизненный цикл сессии
 
@@ -75,20 +81,22 @@ sequenceDiagram
 
     C->>C: X25519 keygen (RAM)
     C->>S: POST /session/init {client_id, auth_token, pk_c}
-    S->>S: Argon2id verify, rate limit, session pending
-    S->>T: request approval
-    T->>O: сообщение + кнопки
+    S->>S: BLAKE3 verify, read HCL1 header, session pending
+    S->>T: request approval (direct_count, proxy_count)
+    T->>O: сообщение + кнопки [Одобрить / Отклонить]
     O->>T: «Одобрить»
     T->>S: approval_ref → approved
-    S->>S: vault decrypt → payload encrypt под KEK → zeroize
+    S->>S: issue lease_token + encrypt envelope под KEK → zeroize plaintext
+    T->>O: «🟢 Активна» + кнопка [🛑 Отозвать сессию]
     loop пока pending
         C->>S: GET /session/status/{id}
         S-->>C: state=pending
     end
     C->>S: GET /session/status/{id}
-    S-->>C: state=approved + envelope
+    S-->>C: state=approved + envelope (идемпотентно до ack/TTL)
     C->>C: HKDF → AES-GCM decrypt → stdout → zeroize
-    S->>S: state=consumed, sk_s zeroized
+    C->>S: POST /session/{id}/ack
+    S->>S: state=consumed, envelope dropped
 ```
 
 ### Фаза 0 — инициализация клиента
@@ -101,11 +109,12 @@ sequenceDiagram
 
 Клиент отправляет `POST /api/v1/session/init` с `client_id`, `auth_token`, `pk_c` (base64url, 32 байта) и необязательными метаданными (`client_version`, `platform`, `hostname`). Сервер:
 
-1. Находит профиль по `client_id`, проверяет `enabled`, сверяет `auth_token` с `auth_token_hash` через Argon2id.
+1. Находит профиль по `client_id`, проверяет `enabled`, сверяет `BLAKE3("hcl/v1/auth-token\0" || auth_token)` с `auth_token_hash` за константное время (при отсутствии профиля считает хеш вхолостую).
 2. Применяет лимиты: `max_pending_sessions` на профиль, частоту — на профиль и на адрес пира.
-3. Генерирует `session_id` (16 байт CSPRNG), `kdf_salt` (32 байта), `approval_ref` (16 байт) и эфемерную пару `(sk_s, pk_s)`.
-4. Создаёт запись сессии в состоянии `pending` и передаёт её в `telegram-gateway`.
-5. Отвечает `202 Accepted` с `session_id`, `server_public_key`, `kdf_salt`, `expires_at`, `poll_interval_ms`.
+3. Читает 44-байтный заголовок `HCL1` файла `vault_file_path` (без расшифровки тела), извлекая `direct_count` и `proxy_count`.
+4. Генерирует `session_id` (16 байт CSPRNG), `kdf_salt` (32 байта), `approval_ref` (16 байт) и эфемерную пару `(sk_s, pk_s)`.
+5. Создаёт запись сессии в состоянии `pending` и передаёт метаданные в `telegram-gateway`.
+6. Отвечает `202 Accepted` с `session_id`, `server_public_key`, `kdf_salt`, `expires_at`, `poll_interval_ms`.
 
 `sk_s` не покидает процесс и не сериализуется: запись сессии живёт только в RAM, поэтому перезапуск сервера отменяет все незавершённые сессии. Это дешевле, чем защищать ключевой материал в сторадже, и укладывается в TTL две минуты.
 
@@ -135,21 +144,37 @@ KEK = HKDF-SHA256(
 
 `kdf_salt` передаётся клиенту в открытом виде и входит в AAD; подменить его незаметно нельзя, потому что он участвует в выводе KEK с обеих сторон — при расхождении расшифровка не пройдёт проверку тега.
 
-### Фаза 4 — перешифровка и выдача
+### Фаза 4 — перешифровка, выпуск `lease_token` и выдача
 
-После перехода в `approved` сервер выполняет ровно одну операцию шифрования под KEK:
+При переходе `pending → approved` (либо на первом `GET /status` в состоянии `approved`) сервер выполняет ровно одну операцию подготовки конверта под KEK:
 
-1. Прочитать vault-файл профиля, вывести `file_key`, расшифровать AES-256-GCM (проверка тега обязательна, ошибка — `500 internal`, сессия в `expired`).
-2. Сформировать открытый текст payload (канонический JSON, `BTreeMap` для `secrets`):
+1. Прочитать vault-файл профиля, вывести `file_key`, расшифровать AES-256-GCM (проверка тега и совпадения `direct_count`/`proxy_count` обязательна; ошибка — `500 internal`, сессия в `expired`).
+2. Если у профиля объявлены прокси-маршруты (`proxy_routes` непуст), сгенерировать `lease_token` (`hcl_lease_` + base64url от 32 байт CSPRNG), сохранить его BLAKE3-хеш в `LeaseStore` с привязкой к `client_id`, `peer_ip`, `approval_ref` и `lease_expires_at = now + lease_ttl_seconds`, и сформировать карту `proxies`. Значения `proxy_secrets` из vault на этом шаге проверяются на наличие ключей, нужных маршрутам, но **не копируются в клиентский payload**.
+3. Сформировать открытый текст payload (канонический JSON, `BTreeMap` для `secrets` и `proxies`):
 
 ```json
-{"client_id":"hermes-win-prod-01","issued_at":"2026-02-11T12:01:03Z","schema_version":1,"secrets":{"OPENAI_API_KEY":"sk-..."},"session_id":"<base64url>"}
+{
+  "client_id": "hermes-win-prod-01",
+  "issued_at": "2026-02-11T12:01:03Z",
+  "lease_expires_at": "2026-02-11T20:01:03Z",
+  "proxies": {
+    "openai": {
+      "base_url": "https://vault.example.com:8443/proxy/openai/v1",
+      "lease_token": "hcl_lease_..."
+    }
+  },
+  "schema_version": 1,
+  "secrets": {
+    "LOCAL_DB_PASS": "..."
+  },
+  "session_id": "<base64url>"
+}
 ```
 
-3. Сгенерировать `nonce` — 12 байт CSPRNG. Nonce не переиспользуется: KEK живёт ровно одну сессию и ровно одно шифрование.
-4. Зашифровать: `ciphertext || tag = AES-256-GCM(KEK, nonce, plaintext, aad)`.
-5. Занулить открытый текст и `file_key` **до** записи ответа в сокет.
-6. Отдать клиенту конверт и немедленно перевести сессию в `consumed`.
+4. Сгенерировать `nonce` — 12 байт CSPRNG. Nonce не переиспользуется: KEK и `sk_s` используются ровно для одного шифрования.
+5. Зашифровать: `ciphertext || tag = AES-256-GCM(KEK, nonce, plaintext, aad)`.
+6. Занулить открытый текст, `file_key`, `KEK` и `sk_s` **до** записи ответа в сокет, сохранив в `SessionRecord` только зашифрованный `EncryptedEnvelope`.
+7. Отдать клиенту `EncryptedEnvelope`. Повторный `GET /status` от того же клиента (например, при обрыве TCP-соединения на пути ответа) возвращает тот же зашифрованный `EncryptedEnvelope` до тех пор, пока клиент не пришлёт `POST /api/v1/session/{id}/ack` или не наступит `expires_at`. Это безопасно криптографически: конверт зашифрован под одноразовый `pk_c`, приватная часть которого (`sk_c`) живёт только в RAM одного процесса клиента.
 
 ### Транскрипт (AAD)
 
@@ -189,10 +214,11 @@ var  client_id                       // UTF-8, без завершающего �
 2. Пересчитать AAD и сравнить с полученным (constant-time сравнение).
 3. Вывести KEK, расшифровать. Несовпадение тега — фатальная ошибка, `stdout` остаётся пустым.
 4. Разобрать JSON, проверить `schema_version == 1`, `client_id` и `session_id` совпадают с ожидаемыми (защита от перепутанного ответа).
-5. Записать в `stdout` ровно один объект: `{"secrets":{...}}` — компактно, ключи отсортированы, один завершающий `\n`, затем `flush`.
-6. Занулить всё: буфер открытого текста, буфер `stdout`, KEK, `sk_c`, промежуточные `String`. Завершиться с кодом `0`.
+5. Записать в `stdout` ровно один объект: `{"lease_expires_at":...,"proxies":{...},"secrets":{...}}` — компактно, ключи отсортированы, один завершающий `\n`, затем `flush`.
+6. Отправить `POST /api/v1/session/{session_id}/ack` (best-effort, таймаут 2 с), чтобы сервер немедленно удалил зашифрованный конверт из памяти и перевёл сессию в `consumed`.
+7. Занулить всё: буфер открытого текста, буфер `stdout`, KEK, `sk_c`, промежуточные `String`. Завершиться с кодом `0`.
 
-`stdout` содержит только карту секретов. Метаданные (`client_id`, `issued_at`) в вывод не попадают: Hermes Agent — потребитель значений, а лишние поля увеличивают поверхность утечки при логировании агентом.
+`stdout` содержит только карту прямых секретов (`secrets`), карту прокси-маршрутов (`proxies`) и время истечения лиза (`lease_expires_at`). Внутренние метаданные рукопожатия (`client_id`, `session_id`, `issued_at`) в вывод не попадают.
 
 ## Состояния сессии
 
@@ -203,12 +229,13 @@ var  client_id                       // UTF-8, без завершающего �
 | `denied` | да | `telegram-gateway` | — |
 | `expired` | да | sweeper по TTL | — |
 | `cancelled` | да | `DELETE` от клиента | — |
-| `consumed` | да | выдача payload | — |
+| `consumed` | да | `POST /ack` от клиента | — |
 
 Инварианты переходов:
 
 - Переход выполняется под мьютексом записи сессии, сравнением текущего состояния и записью (CAS). Первый победивший переход фиксирует исход; всё, что пришло позже, получает отказ.
-- `approved` → `consumed` происходит в том же обработчике, который сформировал ответ, до `flush` сокета. Второй запрос статуса видит `consumed` и получает `410`.
+- При переходе `pending → approved` сервер один раз формирует `EncryptedEnvelope`, зануляет `sk_s` и открытый текст и кэширует только зашифрованный конверт. Переход `approved → consumed` происходит по `POST /api/v1/session/{id}/ack` от клиента (или в `expired` по `expires_at`), после чего конверт удаляется, а последующие запросы статуса получают `410 session_closed`. Это устраняет потерю уже одобренной выдачи при обрыве соединения на чтении ответа.
+- Жизненный цикл прокси-лиза (`LeaseRecord` в `LeaseStore`) отделён от короткоживущей сессии рукопожатия: после `consumed` сессии сам `lease_token` продолжает работать до `lease_expires_at` либо до нажатия кнопки «🛑 Отозвать сессию» в Telegram (`Revoke`).
 - Sweeper проверяет `expires_at` раз в секунду. Если `now >= expires_at` и состояние `pending`/`approved`, сессия становится `expired`, `sk_s`, `payload` и `approval_ref` зануляются.
 - `cancelled` неотличим от `expired` для внешнего наблюдателя: оба отдают `200` с `state: expired | cancelled`, и в обоих случаях payload отсутствует.
 
