@@ -1,0 +1,15 @@
+server_url: "https://vault.example.com:8443"
+client_id: "hermes-win-prod-01"
+auth_token: "hcl_v1_REPLACE_WITH_43_CHARS"
+
+tls:
+  verify_platform_roots: true
+  pin_sha256:
+    - "REPLACE_WITH_BASE64URL_SHA256_OF_SPKI"
+
+timeout_ms: 150000
+poll_interval_ms: 1000
+
+log:
+  level: "warn"
+  file: null

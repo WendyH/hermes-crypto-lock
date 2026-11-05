@@ -2,7 +2,42 @@
 
 Спецификация системы защиты и выдачи секретов для `Hermes Agent` на недоверенных и разделяемых серверах (включая хосты, где у других пользователей есть права локального администратора): внешние API-ключи в режиме `proxy` **никогда не покидают VPS**, а временный прокси-токен (`lease_token`) и локальные `direct`-секреты выдаются в RAM хоста только после подтверждения владельцем в Telegram и могут быть отозваны одной кнопкой.
 
-**Статус:** `active` — спеки одобрены и в силе; кода ещё нет. Этот репозиторий содержит только спеку-граф.
+**Статус:** спеки `active`, Rust-воркспейс реализован и покрыт тестами; ветка `feat/rust-workspace` — базовая линия `spec-v1.0`. Интеграция с Hermes Agent (`specs/hermes-integration.md`) — `draft`, требует решения по lease-broker.
+
+## Реализация
+
+| Крейт | Что внутри |
+| --- | --- |
+| `hcl-core` | Wire-типы, X25519/HKDF/AES-256-GCM, BLAKE3-токены, контейнер `HCL1`, base64url |
+| `hcl-config` | `server.yaml` / `vault.yaml`, валидация, hot reload, пины SPKI |
+| `approval` | Трейты `ApprovalChannel` / `DecisionSink`, `FakeChannel` для тестов |
+| `vault-server` | Axum API, `SessionStore`/`LeaseStore`, Egress Proxy, метрики, админ-CLI |
+| `telegram-gateway` | `teloxide`-поллинг, кнопки Approve/Deny/Revoke, маршрутизация чатов |
+| `vault-client` | Одноразовый CLI: handshake, пиннинг, расшифровка, `stdout`, `ack` |
+
+```bash
+cargo build --release
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+python scripts/validate_specs.py
+```
+
+CI (`.github/workflows/ci.yml`) прогоняет это на Ubuntu и Windows, плюс `cargo audit`.
+
+Бинарники: `target/release/hcl-server` (сервер + админ-CLI) и `target/release/vault-client` (command helper для Hermes Agent). Telegram-шлюз запускается внутри `hcl-server`; отдельного процесса нет.
+
+```bash
+# сервер (TLS обязателен; ключ — в HERMES_MASTER_KEY)
+HERMES_MASTER_KEY=... target/release/hcl-server --config server.yaml serve
+
+# проверка конфига и всех vault без запуска
+target/release/hcl-server check --config server.yaml
+
+# выдача секретов агенту: ровно один JSON в stdout
+target/release/vault-client --config vault.yaml
+```
+
+Перед первым запуском создайте профиль (`token new`, `vault create`) — команды описаны в [`crates/vault-server/SPEC.md`](crates/vault-server/SPEC.md#админский-cli), пошаговый runbook — в [`deploy/README.md`](deploy/README.md).
 
 ## С чего начать
 
@@ -20,12 +55,14 @@
 | `hcl-architecture` | [`architecture.md`](architecture.md) | Топология, изоляция тенантов, угрозы, инварианты |
 | `hcl-crypto-protocol` | [`specs/crypto-protocol.md`](specs/crypto-protocol.md) | X25519 + HKDF + AES-256-GCM + BLAKE3, заголовок `HCL1`, `ack`, зануление |
 | `hcl-configuration` | [`specs/configuration.md`](specs/configuration.md) | `ClientProfile`, `UpstreamRoute`, `lease_ttl_seconds`, CLI `--stdin` |
-| `hcl-api-contract` | [`specs/api-contract.md`](specs/api-contract.md) | OpenAPI 3.1 (`init`, `status`, `ack`, `/proxy/{route}/{*path}`), лимиты |
+| `hcl-api-contract` | [`specs/api-contract.md`](specs/api-contract.md) | OpenAPI 3.1 — [`specs/openapi.yaml`](specs/openapi.yaml), лимиты, ошибки |
+| `hcl-acceptance` | [`specs/acceptance.md`](specs/acceptance.md) | AC-01…AC-43 и их привязка к тестам |
+| `hcl-hermes-integration` | [`specs/hermes-integration.md`](specs/hermes-integration.md) | `key_cmd`, secret-source plugin, lease-broker на хосте |
 | `hcl-vault-client` | [`crates/vault-client/SPEC.md`](crates/vault-client/SPEC.md) | CLI, вывод `secrets` + `proxies`, пиннинг, релизный профиль |
 | `hcl-vault-server` | [`crates/vault-server/SPEC.md`](crates/vault-server/SPEC.md) | Axum, `SessionStore`, `LeaseStore`, потоковый Egress Proxy, админ-CLI |
 | `hcl-telegram-gateway` | [`crates/telegram-gateway/SPEC.md`](crates/telegram-gateway/SPEC.md) | Маршрутизация, авторизация решения, кнопка живого отзыва `Revoke` |
 
-Граф связей: `goal → architecture → {crypto-protocol, configuration, api-contract} → модули`. Проверяется инструментом `spec_validate` (висячих ссылок нет).
+Граф связей: `goal → architecture → {crypto-protocol, configuration, api-contract} → модули`; приёмка и интеграция — производные. Проверяется `scripts/validate_specs.py` (висячих ссылок и нерезолвнутых `$ref` нет).
 
 ## Четыре решения, определяющие всё остальное
 
