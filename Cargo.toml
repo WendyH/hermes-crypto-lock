@@ -26,8 +26,8 @@ telegram-gateway = { path = "crates/telegram-gateway" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "sync"] }
 tokio-stream = "0.1"
 axum = { version = "0.8", features = ["macros"] }
-axum-server = { version = "0.8", features = ["tls-rustls"] }
-tower = "0.5"
+axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
+tower = { version = "0.5", features = ["limit"] }
 tower-http = { version = "0.6", features = ["trace", "limit", "timeout"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json", "stream"] }
 http = "1"
@@ -37,7 +37,7 @@ bytes = "1"
 futures-util = "0.3"
 
 # TLS
-rustls = "0.23"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pki-types = "1"
 rustls-platform-verifier = "0.7"
 webpki-roots = "0.26"

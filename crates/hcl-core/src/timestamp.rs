@@ -18,7 +18,9 @@ pub mod rfc3339_secs {
         serializer.serialize_str(&format(ts))
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DateTime<Utc>, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<DateTime<Utc>, D::Error> {
         let raw = String::deserialize(deserializer)?;
         parse(&raw).map_err(serde::de::Error::custom)
     }

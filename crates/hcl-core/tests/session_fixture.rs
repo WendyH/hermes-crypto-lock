@@ -68,8 +68,7 @@ fn build() -> Fixture {
         ),
         client_id, session_id
     );
-    let envelope =
-        encrypt_envelope_with_nonce(&kek, plaintext.as_bytes(), &aad, &nonce).unwrap();
+    let envelope = encrypt_envelope_with_nonce(&kek, plaintext.as_bytes(), &aad, &nonce).unwrap();
 
     Fixture {
         client_id: client_id.to_string(),
@@ -112,8 +111,7 @@ fn shared_fixture_round_trips() {
     let plaintext = decrypt_envelope(&kek, &fixture.envelope, &aad).unwrap();
     assert_eq!(&plaintext[..], fixture.plaintext.as_bytes());
 
-    let reencrypted =
-        encrypt_envelope_with_nonce(&kek, &plaintext, &aad, &nonce).unwrap();
+    let reencrypted = encrypt_envelope_with_nonce(&kek, &plaintext, &aad, &nonce).unwrap();
     assert_eq!(reencrypted, fixture.envelope);
 
     let wrong_aad = build_session_aad(

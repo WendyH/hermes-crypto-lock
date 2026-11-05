@@ -91,7 +91,7 @@ impl ConfigErrors {
 // Server configuration
 // ---------------------------------------------------------------------------
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     pub version: u16,
@@ -117,7 +117,10 @@ impl fmt::Debug for ServerConfig {
             .field("tls", &self.tls)
             .field(
                 "telegram_shared_bot_token",
-                &self.telegram_shared_bot_token.as_ref().map(|_| "<redacted>"),
+                &self
+                    .telegram_shared_bot_token
+                    .as_ref()
+                    .map(|_| "<redacted>"),
             )
             .field("limits", &self.limits)
             .field("clients", &self.clients)
@@ -125,7 +128,7 @@ impl fmt::Debug for ServerConfig {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TlsConfig {
     pub cert_path: PathBuf,
@@ -160,7 +163,7 @@ impl TlsVersion {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientProfile {
     pub client_id: ClientId,
@@ -209,7 +212,7 @@ impl fmt::Debug for ClientProfile {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamRoute {
     /// Base HTTPS URL of the target API (for example `https://api.openai.com`).
@@ -311,7 +314,7 @@ impl fmt::Debug for TelegramRouting {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LimitsConfig {
     #[serde(default = "default_init_per_client")]
@@ -395,6 +398,10 @@ impl SpkiPin {
         base64url::decode_array::<32>(value)
             .map(Self)
             .map_err(|e| format!("pin must be 32-byte base64url: {e}"))
+    }
+
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
     }
 
     pub fn as_bytes(&self) -> &[u8; 32] {
@@ -588,16 +595,10 @@ impl ServerConfig {
                     );
                 }
                 if !route.path_prefix.starts_with('/') {
-                    errors.push(
-                        format!("{route_path}.path_prefix"),
-                        "must start with '/'",
-                    );
+                    errors.push(format!("{route_path}.path_prefix"), "must start with '/'");
                 }
                 if route.allowed_methods.is_empty() {
-                    errors.push(
-                        format!("{route_path}.allowed_methods"),
-                        "must not be empty",
-                    );
+                    errors.push(format!("{route_path}.allowed_methods"), "must not be empty");
                 }
             }
 
@@ -729,7 +730,8 @@ mod tests {
         )
         .unwrap();
         std::fs::write(&vault_path, bytes).unwrap();
-        let token_hash = TokenHash::from_bytes(hcl_core::token::hash_auth_token("hcl_v1_test")).format();
+        let token_hash =
+            TokenHash::from_bytes(hcl_core::token::hash_auth_token("hcl_v1_test")).format();
         ClientProfile {
             client_id,
             description: None,
@@ -787,8 +789,11 @@ mod tests {
     fn missing_proxy_secret_fails() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = sample_server(dir.path());
-        config.clients[0].proxy_routes.get_mut("openai").unwrap().secret_key =
-            "MISSING".to_string();
+        config.clients[0]
+            .proxy_routes
+            .get_mut("openai")
+            .unwrap()
+            .secret_key = "MISSING".to_string();
         let err = config.validate(&master()).unwrap_err().to_string();
         assert!(err.contains("MISSING"), "{err}");
     }

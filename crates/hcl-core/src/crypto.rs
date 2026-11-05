@@ -58,14 +58,11 @@ pub fn build_session_aad(
     aad
 }
 
-fn hkdf_sha256(
-    ikm: &[u8],
-    salt: &[u8],
-    info: &[u8],
-) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
     let hkdf = Hkdf::<Sha256>::new(Some(salt), ikm);
     let mut okm = Zeroizing::new([0u8; 32]);
-    hkdf.expand(info, &mut okm[..]).map_err(|_| CryptoError::Kdf)?;
+    hkdf.expand(info, &mut okm[..])
+        .map_err(|_| CryptoError::Kdf)?;
     Ok(okm)
 }
 
@@ -91,6 +88,12 @@ pub fn derive_vault_key(
     info.extend_from_slice(VAULT_KEY_DOMAIN);
     info.extend_from_slice(client_id.as_str().as_bytes());
     hkdf_sha256(master_key, file_salt, &info)
+}
+
+pub fn static_keypair() -> (StaticSecret, [u8; 32]) {
+    let secret = StaticSecret::random_from_rng(OsRng);
+    let public = PublicKey::from(&secret);
+    (secret, public.to_bytes())
 }
 
 pub fn ephemeral_keypair() -> (EphemeralSecret, [u8; 32]) {
@@ -255,14 +258,8 @@ mod tests {
         let plaintext = [0u8; 16];
         let envelope = encrypt_envelope_with_nonce(&key, &plaintext, b"", &nonce).unwrap();
         let ciphertext = base64url::decode(&envelope.ciphertext).unwrap();
-        assert_eq!(
-            hex(&ciphertext[..16]),
-            "cea7403d4d606b6e074ec5d3baf39d18"
-        );
-        assert_eq!(
-            hex(&ciphertext[16..]),
-            "d0d1c8a799996bf0265b98b5d48ab919"
-        );
+        assert_eq!(hex(&ciphertext[..16]), "cea7403d4d606b6e074ec5d3baf39d18");
+        assert_eq!(hex(&ciphertext[16..]), "d0d1c8a799996bf0265b98b5d48ab919");
         let decrypted = decrypt_envelope(&key, &envelope, b"").unwrap();
         assert_eq!(&decrypted[..], &plaintext);
     }

@@ -333,10 +333,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
     OsRng.fill_bytes(&mut suffix);
     let temp = dir.join(format!(
         ".{}.tmp-{}",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("vault"),
-        suffix.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("vault"),
+        suffix
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
     ));
 
     let result = (|| -> Result<(), VaultError> {
@@ -410,14 +411,7 @@ mod tests {
             .unwrap()
             .with_timezone(&Utc);
         let bytes = seal_vault(
-            &master,
-            &client,
-            direct,
-            proxy,
-            1,
-            [5u8; 16],
-            [6u8; 12],
-            now,
+            &master, &client, direct, proxy, 1, [5u8; 16], [6u8; 12], now,
         )
         .unwrap();
 
@@ -479,12 +473,12 @@ mod tests {
     #[test]
     fn file_key_depends_on_client_and_salt() {
         let master = [11u8; 32];
-        let a = derive_vault_key(&master, &[1u8; 16], &ClientId::parse("tenant-a").unwrap())
-            .unwrap();
-        let b = derive_vault_key(&master, &[1u8; 16], &ClientId::parse("tenant-b").unwrap())
-            .unwrap();
-        let c = derive_vault_key(&master, &[2u8; 16], &ClientId::parse("tenant-a").unwrap())
-            .unwrap();
+        let a =
+            derive_vault_key(&master, &[1u8; 16], &ClientId::parse("tenant-a").unwrap()).unwrap();
+        let b =
+            derive_vault_key(&master, &[1u8; 16], &ClientId::parse("tenant-b").unwrap()).unwrap();
+        let c =
+            derive_vault_key(&master, &[2u8; 16], &ClientId::parse("tenant-a").unwrap()).unwrap();
         assert_ne!(&a[..], &b[..]);
         assert_ne!(&a[..], &c[..]);
     }

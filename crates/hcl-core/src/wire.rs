@@ -212,7 +212,10 @@ mod tests {
         let session_id = SessionId::from_bytes([1; 16]);
         let body = SessionStatusResponse::Expired { session_id };
         let json = serde_json::to_string(&body).unwrap();
-        assert_eq!(json, format!(r#"{{"state":"expired","session_id":"{session_id}"}}"#));
+        assert_eq!(
+            json,
+            format!(r#"{{"state":"expired","session_id":"{session_id}"}}"#)
+        );
     }
 
     #[test]
@@ -227,9 +230,12 @@ mod tests {
         let output = ClientOutput {
             lease_expires_at: None,
             proxies: BTreeMap::new(),
-            secrets: [("B".to_string(), "2".to_string()), ("A".to_string(), "1".to_string())]
-                .into_iter()
-                .collect(),
+            secrets: [
+                ("B".to_string(), "2".to_string()),
+                ("A".to_string(), "1".to_string()),
+            ]
+            .into_iter()
+            .collect(),
         };
         let json = serde_json::to_string(&output).unwrap();
         assert_eq!(

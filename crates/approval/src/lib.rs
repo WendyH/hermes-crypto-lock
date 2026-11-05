@@ -103,10 +103,7 @@ pub trait DecisionSink: Send + Sync {
     ) -> Result<DecisionOutcome, ChannelError>;
     /// Authorization context for a callback: owning profile, expected chat and
     /// allowed approvers. `None` means the ref is unknown or already terminal.
-    async fn authorization(
-        &self,
-        approval_ref: ApprovalRef,
-    ) -> Option<CallbackAuthorization>;
+    async fn authorization(&self, approval_ref: ApprovalRef) -> Option<CallbackAuthorization>;
 }
 
 #[derive(Clone, Debug)]
