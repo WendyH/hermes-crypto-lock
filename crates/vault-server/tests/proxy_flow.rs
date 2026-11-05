@@ -1,0 +1,352 @@
+//! Proxy flow against a local upstream: path/method checks, secret injection,
+//! streaming, and revocation.
+
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::{Body, Bytes};
+use axum::extract::ConnectInfo;
+use axum::http::{header, Request, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use futures_util::{stream, StreamExt};
+use hcl_config::{
+    ClientProfile, LimitsConfig, ServerConfig, TelegramRouting, TlsConfig, TlsVersion,
+    UpstreamRoute,
+};
+use hcl_core::ids::{ApprovalRef, ClientId};
+use hcl_core::token::{
+    generate_auth_token, generate_lease_token, hash_auth_token, hash_lease_token, TokenHash,
+};
+use http_body_util::BodyExt;
+use secrecy::SecretString;
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tower::ServiceExt;
+use url::Url;
+
+use vault_server::lease::LeaseRecord;
+use vault_server::state::AppState;
+
+const MASTER_KEY: [u8; 32] = [3u8; 32];
+const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40_000);
+
+struct Harness {
+    _dir: TempDir,
+    state: Arc<AppState>,
+    router: Router,
+    client_id: ClientId,
+}
+
+async fn upstream() -> SocketAddr {
+    let app = Router::new()
+        .route(
+            "/v1/echo",
+            post(|request: Request<Body>| async move {
+                let (parts, body) = request.into_parts();
+                let body = axum::body::to_bytes(body, 1024 * 1024).await.unwrap();
+                let auth = parts
+                    .headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("<missing>")
+                    .to_string();
+                let lease_header = parts.headers.contains_key("x-hcl-lease-token");
+                Json(serde_json::json!({
+                    "method": parts.method.as_str(),
+                    "uri": parts.uri.to_string(),
+                    "authorization": auth,
+                    "lease_header": lease_header,
+                    "body": String::from_utf8_lossy(&body),
+                }))
+            }),
+        )
+        .route(
+            "/v1/stream",
+            get(|| async {
+                let chunks: Vec<Result<Bytes, std::io::Error>> = (0..10)
+                    .map(|i| Ok(Bytes::from(format!("data: {i}\n\n"))))
+                    .collect();
+                let stream = stream::iter(chunks).then(|chunk| async move {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    chunk
+                });
+                Response::builder()
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from_stream(stream))
+                    .unwrap()
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    addr
+}
+
+async fn harness() -> Harness {
+    let upstream_addr = upstream().await;
+    let dir = TempDir::new().unwrap();
+    let client_id = ClientId::parse("hermes-proxy-test").unwrap();
+    let token = generate_auth_token();
+    let profile = ClientProfile {
+        client_id: client_id.clone(),
+        description: None,
+        auth_token_hash: TokenHash::from_bytes(hash_auth_token(&token)).format(),
+        vault_file_path: dir.path().join("vault.hcl"),
+        telegram: TelegramRouting::Shared {
+            chat_id: -1,
+            message_thread_id: None,
+        },
+        approver_ids: vec![1],
+        allowed_cidrs: Vec::new(),
+        max_pending_sessions: 1,
+        session_ttl_seconds: 60,
+        lease_ttl_seconds: 600,
+        bind_lease_to_peer_ip: true,
+        proxy_routes: BTreeMap::from([(
+            "openai".to_string(),
+            UpstreamRoute {
+                upstream_url: Url::parse(&format!("http://{upstream_addr}")).unwrap(),
+                secret_key: "OPENAI_API_KEY".to_string(),
+                inject_header: "authorization".to_string(),
+                inject_format: "Bearer {secret}".to_string(),
+                path_prefix: "/v1/".to_string(),
+                allowed_methods: vec!["GET".to_string(), "POST".to_string()],
+            },
+        )]),
+        enabled: true,
+    };
+    let config = ServerConfig {
+        version: 1,
+        public_base_url: Url::parse("https://vault.example.com").unwrap(),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        metrics_bind: None,
+        tls: TlsConfig {
+            cert_path: PathBuf::from("c"),
+            key_path: PathBuf::from("k"),
+            min_protocol: TlsVersion::Tls13,
+        },
+        telegram_shared_bot_token: None,
+        limits: LimitsConfig::default(),
+        clients: vec![profile],
+    };
+    // The production client is https-only; the local mock upstream speaks http.
+    let upstream_client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let state = AppState::new(
+        config,
+        MASTER_KEY,
+        upstream_client,
+        dir.path().join("server.yaml"),
+    )
+    .unwrap();
+    let router = vault_server::router(state.clone());
+    Harness {
+        _dir: dir,
+        state,
+        router,
+        client_id,
+    }
+}
+
+fn lease(harness: &Harness, token: &str, peer_ip: IpAddr, secret: &str) -> Arc<LeaseRecord> {
+    Arc::new(LeaseRecord {
+        client_id: harness.client_id.clone(),
+        approval_ref: ApprovalRef::generate(),
+        peer_ip,
+        bind_to_ip: true,
+        expires_at: Utc::now() + chrono::Duration::minutes(10),
+        revoked: AtomicBool::new(false),
+        proxy_secrets: BTreeMap::from([(
+            "OPENAI_API_KEY".to_string(),
+            SecretString::from(secret.to_string()),
+        )]),
+        token_hash: hash_lease_token(token),
+    })
+}
+
+async fn call(
+    harness: &Harness,
+    request: Request<Body>,
+) -> (StatusCode, axum::http::HeaderMap, Bytes) {
+    let mut request = request;
+    request.extensions_mut().insert(ConnectInfo(PEER));
+    let response = harness.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    (status, headers, body)
+}
+
+#[tokio::test]
+async fn injects_the_secret_and_preserves_path_and_query() {
+    let harness = harness().await;
+    let token = generate_lease_token();
+    harness
+        .state
+        .leases
+        .insert(lease(&harness, &token, PEER.ip(), "sk-openai-proxy"));
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/proxy/openai/v1/echo?model=gpt-4o")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"input":"hi"}"#))
+        .unwrap();
+    let (status, _headers, body) = call(&harness, request).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "body: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let echoed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(echoed["method"], "POST");
+    assert_eq!(echoed["uri"], "/v1/echo?model=gpt-4o");
+    assert_eq!(echoed["authorization"], "Bearer sk-openai-proxy");
+    assert_eq!(echoed["lease_header"], false);
+    assert_eq!(echoed["body"], r#"{"input":"hi"}"#);
+}
+
+#[tokio::test]
+async fn rejects_wrong_ip_expired_lease_and_bad_paths() {
+    let harness = harness().await;
+    let token = generate_lease_token();
+    harness.state.leases.insert(lease(
+        &harness,
+        &token,
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+        "s",
+    ));
+
+    let with_token = |uri: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("x-hcl-lease-token", &token)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, _, body) = call(&harness, with_token("/proxy/openai/v1/echo")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"]["code"],
+        "lease_ip_mismatch"
+    );
+
+    // Correct IP but the route's prefix does not match.
+    let fresh = lease(&harness, &token, PEER.ip(), "s");
+    harness.state.leases.insert(fresh);
+    let (status, _, body) = call(&harness, with_token("/proxy/openai/v2/echo")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"]["code"],
+        "route_not_allowed"
+    );
+
+    let (status, _, _) = call(&harness, with_token("/proxy/openai/v1/../secret")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _, body) = call(
+        &harness,
+        Request::builder()
+            .method("GET")
+            .uri("/proxy/openai/v1/echo")
+            .header(header::AUTHORIZATION, "Bearer hcl_lease_unknown")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"]["code"],
+        "lease_expired_or_revoked"
+    );
+}
+
+#[tokio::test]
+async fn revoked_lease_resets_an_open_stream() {
+    let harness = harness().await;
+    let token = generate_lease_token();
+    let lease = lease(&harness, &token, PEER.ip(), "s");
+    harness.state.leases.insert(lease.clone());
+
+    let request = Request::builder()
+        .method("GET")
+        .uri("/proxy/openai/v1/stream")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let mut request = request;
+    request.extensions_mut().insert(ConnectInfo(PEER));
+    let response = harness.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/event-stream"
+    );
+
+    let revoke_lease = lease.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        revoke_lease.revoke();
+    });
+
+    let mut body = response.into_body();
+    let mut received = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(3), body.frame()).await {
+            Ok(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    received.extend_from_slice(data);
+                }
+            }
+            Ok(Some(Err(_)) | None) => break,
+            Err(_) => panic!("stream did not close after revocation"),
+        }
+    }
+    let text = String::from_utf8_lossy(&received).to_string();
+    assert!(
+        text.contains("data: 0"),
+        "first chunk should arrive: {text}"
+    );
+    assert!(!text.contains("data: 9"), "stream must stop early: {text}");
+}
+
+#[tokio::test]
+async fn unknown_route_is_rejected() {
+    let harness = harness().await;
+    let token = generate_lease_token();
+    harness
+        .state
+        .leases
+        .insert(lease(&harness, &token, PEER.ip(), "s"));
+    let (status, _, body) = call(
+        &harness,
+        Request::builder()
+            .method("POST")
+            .uri("/proxy/unknown/v1/echo")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"]["code"],
+        "route_not_allowed"
+    );
+}
