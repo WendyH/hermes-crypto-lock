@@ -2,17 +2,10 @@
 id: hcl-vault-client
 type: module-design
 title: vault-client — CLI-клиент выдачи секретов
-status: draft
+status: active
 parent: hcl-architecture
-depends-on:
-  - hcl-api-contract
-  - hcl-crypto-protocol
-  - hcl-configuration
-tags:
-  - rust
-  - cli
-  - tls-pinning
-  - zeroize
+depends-on: [hcl-api-contract, hcl-crypto-protocol, hcl-configuration]
+tags: [rust, cli, tls-pinning, zeroize]
 ---
 
 # vault-client

@@ -2,14 +2,10 @@
 id: hcl-configuration
 type: module-design
 title: "Схемы конфигурации: ClientProfile, клиент, мастер-ключ"
-status: draft
+status: active
 parent: hcl-architecture
-depends-on:
-  - hcl-crypto-protocol
-tags:
-  - config
-  - serde
-  - operations
+depends-on: [hcl-crypto-protocol]
+tags: [config, serde, operations]
 ---
 
 # Конфигурация

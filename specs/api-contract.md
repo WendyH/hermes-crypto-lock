@@ -2,15 +2,10 @@
 id: hcl-api-contract
 type: module-design
 title: API-контракт и wire-протокол (OpenAPI 3.1)
-status: draft
+status: active
 parent: hcl-architecture
-depends-on:
-  - hcl-crypto-protocol
-  - hcl-configuration
-tags:
-  - api
-  - openapi
-  - http
+depends-on: [hcl-crypto-protocol, hcl-configuration]
+tags: [api, openapi, http]
 ---
 
 # API-контракт

@@ -2,17 +2,10 @@
 id: hcl-vault-server
 type: module-design
 title: vault-server — HTTPS-сервис выдачи и реестр тенантов
-status: draft
+status: active
 parent: hcl-architecture
-depends-on:
-  - hcl-api-contract
-  - hcl-crypto-protocol
-  - hcl-configuration
-  - hcl-telegram-gateway
-tags:
-  - rust
-  - axum
-  - server
+depends-on: [hcl-api-contract, hcl-crypto-protocol, hcl-configuration, hcl-telegram-gateway]
+tags: [rust, axum, server]
 ---
 
 # vault-server

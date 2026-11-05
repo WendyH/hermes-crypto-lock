@@ -2,14 +2,10 @@
 id: hcl-architecture
 type: architecture-design
 title: Архитектура Hermes Crypto Lock
-status: draft
+status: active
 parent: hcl-goal
-implements:
-  - hcl-goal
-tags:
-  - topology
-  - multi-tenancy
-  - threat-model
+implements: [hcl-goal]
+tags: [topology, multi-tenancy, threat-model]
 ---
 
 # Архитектура Hermes Crypto Lock

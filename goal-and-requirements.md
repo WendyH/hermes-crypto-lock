@@ -2,12 +2,8 @@
 id: hcl-goal
 type: goal-and-requirements
 title: Hermes Crypto Lock — цель, границы и требования
-status: draft
-tags:
-  - secrets
-  - multi-tenant
-  - telegram-2fa
-  - rust
+status: active
+tags: [secrets, multi-tenant, telegram-2fa, rust]
 ---
 
 # Hermes Crypto Lock

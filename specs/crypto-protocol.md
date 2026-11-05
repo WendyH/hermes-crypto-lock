@@ -2,13 +2,9 @@
 id: hcl-crypto-protocol
 type: module-design
 title: Криптопротокол, жизненный цикл сессии и зануление
-status: draft
+status: active
 parent: hcl-architecture
-tags:
-  - crypto
-  - x25519
-  - aes-gcm
-  - zeroize
+tags: [crypto, x25519, aes-gcm, zeroize]
 ---
 
 # Криптопротокол и жизненный цикл сессии

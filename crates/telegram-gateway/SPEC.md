@@ -2,14 +2,10 @@
 id: hcl-telegram-gateway
 type: module-design
 title: telegram-gateway — доставка запросов и приём решения
-status: draft
+status: active
 parent: hcl-architecture
-depends-on:
-  - hcl-configuration
-tags:
-  - rust
-  - teloxide
-  - telegram
+depends-on: [hcl-configuration]
+tags: [rust, teloxide, telegram]
 ---
 
 # telegram-gateway
