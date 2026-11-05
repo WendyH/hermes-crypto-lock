@@ -1,0 +1,109 @@
+---
+id: hcl-acceptance
+type: acceptance-criteria
+title: Критерии приёмки Hermes Crypto Lock
+status: active
+parent: hcl-goal
+depends-on: [hcl-goal, hcl-architecture, hcl-crypto-protocol, hcl-api-contract]
+tags: [acceptance, traceability, tests]
+---
+
+# Критерии приёмки
+
+Каждый критерий — проверяемое утверждение с идентификатором. Колонка «Проверка» называет
+существующий тест либо `план: <имя>` для ещё не написанного. `частично` означает, что покрыта
+только часть утверждения.
+
+Правило: изменение поведения обновляет соответствующий AC и его тест в том же изменении.
+Релиз невозможен, пока есть AC со статусом `нет` в блоке P0.
+
+## Изоляция тенантов и конфигурация
+
+| ID | Критерий | Проверка | Статус |
+| --- | --- | --- | --- |
+| AC-01 | Сервер не стартует с невалидным конфигом: дубли `client_id`, несуществующий vault, отсутствующий proxy-секрет, непустой `approver_ids` | `valid_server_config_passes`, `missing_proxy_secret_fails`, `duplicate_client_id_fails` | покрыт |
+| AC-02 | `shared`-профиль без общего bot token отвергается; `dedicated` без своего токена — тоже | `shared_routing_requires_shared_bot` | покрыт |
+| AC-03 | Клиентский конфиг требует `https://` и непустой список пинов | `client_config_requires_https_and_pins` | покрыт |
+| AC-04 | Vault одного `client_id` не открывается ключом другого | `a_different_client_id_cannot_open_the_vault` | покрыт |
+| AC-05 | Подмена счётчиков или `generation` в заголовке `HCL1` ломает аутентификацию | `tampered_header_count_fails_authentication` | покрыт |
+| AC-06 | Hot reload отключает профиль и немедленно инвалидирует его активные лизы | план: `reload_disables_profile_and_revokes_leases` | нет |
+
+## Handshake и сессии
+
+| ID | Критерий | Проверка | Статус |
+| --- | --- | --- | --- |
+| AC-07 | `init` возвращает `202` с `session_id`, `server_public_key`, `kdf.salt`, `expires_at`, `poll_interval_ms` | `full_flow_issues_and_consumes_the_envelope` | покрыт |
+| AC-08 | Неизвестный `client_id` и неверный токен неотличимы: одинаковый `401 invalid_credentials` | `unknown_token_is_indistinguishable_from_unknown_client` | покрыт |
+| AC-09 | Низкопорядковый `pk_c` отвергается `422 invalid_public_key` | `low_order_public_key_is_rejected` | покрыт |
+| AC-10 | Пока сессия `pending`, vault не расшифровывается; в Telegram уходят только счётчики из заголовка | `denial_is_visible_and_leaks_nothing` + ревью кода | частично |
+| AC-11 | Отказ approver'а не создаёт payload и не выпускает лиз | `denial_is_visible_and_leaks_nothing` | покрыт |
+| AC-12 | `DELETE` идемпотентен и переводит `pending` в `cancelled` | `client_cancel_is_idempotent`, `cancel_where_returns_refs_and_releases_slots` | покрыт |
+| AC-13 | Просроченная сессия переходит в `expired`, `sk_s` и payload зануляются | `sweeper_expires_and_releases_pending` | покрыт |
+| AC-14 | Повторный `status` до `ack` возвращает тот же зашифрованный конверт | план: `repeat_status_returns_same_envelope_before_ack` | нет |
+| AC-15 | Два параллельных `status` до `ack` получают один и тот же конверт; после `ack` — `410` | план: `parallel_status_is_idempotent` | нет |
+| AC-16 | После `ack` конверт удалён, сессия `consumed`, ответ `410 session_closed` | `full_flow_issues_and_consumes_the_envelope`, `approved_session_keeps_envelope_until_consumed` | покрыт |
+| AC-17 | Число одновременных `pending` не превышает `max_pending_sessions` (`409`) | `pending_slots_are_cas_reserved` | покрыт |
+
+## Выдача и криптография
+
+| ID | Критерий | Проверка | Статус |
+| --- | --- | --- | --- |
+| AC-18 | `direct`-секреты расшифровываются клиентом и попадают в `stdout`; `proxy`-секреты в конверт не попадают | `delivers_a_secret_after_telegram_approval`, `full_flow_issues_and_consumes_the_envelope` | покрыт |
+| AC-19 | AAD связывает `client_id`, `session_id`, `pk_c`, `pk_s`, `kdf_salt`; подмена ломает тег | `aad_binds_client_session_and_keys`, `rejects_an_envelope_with_a_foreign_aad` | покрыт |
+| AC-20 | KAT X25519 (RFC 7748), HKDF (RFC 5869), AES-GCM (NIST) проходят; тест-вектор общий для клиента и сервера | `x25519_rfc7748_vector_one/two`, `hkdf_rfc5869_test_case_one`, `aes_256_gcm_nist_vector`, `shared_fixture_round_trips` | покрыт |
+| AC-21 | Лиз привязан к `client_id`, маршрутам и IP; чужая сессия не опрашивается | `active_lease_checks_ip_and_state`, `unbound_lease_ignores_ip` | покрыт |
+| AC-22 | Кнопка «Отозвать» инвалидирует лиз по `approval_ref`; клиент видит `401` | `revoke_by_approval_ref_flips_the_flag`, `revoke_client_only_touches_its_leases` | покрыт |
+
+## Egress Proxy
+
+| ID | Критерий | Проверка | Статус |
+| --- | --- | --- | --- |
+| AC-23 | Реальный секрет подставляется в `inject_header`; путь и query сохраняются; `lease_token` удаляется | `injects_the_secret_and_preserves_path_and_query` | покрыт |
+| AC-24 | Чужой IP, истёкший лиз и путь вне `path_prefix` отвергаются | `rejects_wrong_ip_expired_lease_and_bad_paths` | покрыт |
+| AC-25 | Неизвестный маршрут отвергается `403 route_not_allowed` | `unknown_route_is_rejected` | покрыт |
+| AC-26 | Отзыв во время SSE-стрима закрывает поток | `revoked_lease_resets_an_open_stream` | покрыт |
+| AC-27 | Лимит `proxy_per_minute_per_lease` соблюдается, `429` содержит `Retry-After` | `allows_up_to_the_limit_then_reports_retry` | покрыт |
+
+## Контракт клиента
+
+| ID | Критерий | Проверка | Статус |
+| --- | --- | --- | --- |
+| AC-28 | При успехе `stdout` — ровно один компактный JSON с завершающим `\n` | `renders_one_compact_line_with_a_single_newline` | покрыт |
+| AC-29 | При любой ошибке `stdout` пуст, причина в `stderr` | `a_missing_config_exits_three_with_empty_stdout`, `invalid_yaml_exits_two_with_empty_stdout`, `a_config_without_pins_exits_two` | частично |
+| AC-30 | Коды завершения соответствуют таблице `hcl-vault-client` для всех веток | план: `every_error_maps_to_documented_exit_code` | нет |
+| AC-31 | `ack` отправляется после `flush` и зануления буфера; ошибка `ack` не меняет код | план: `ack_after_stdout_flush_is_best_effort` | нет |
+| AC-32 | Буфер вывода и расшифрованный payload зануляются | `wipes_the_serialized_buffer_on_demand` | частично |
+
+## TLS и платформа
+
+| ID | Критерий | Проверка | Статус |
+| --- | --- | --- | --- |
+| AC-33 | Пин SPKI совпадает — соединение разрешено; несовпадение — отказ | `accepts_a_matching_pin`, `rejects_a_mismatched_pin` | покрыт |
+| AC-34 | Верный пин при недоверенной цепочке отвергается (пин не заменяет PKI) | `rejects_an_untrusted_chain_even_with_a_matching_pin` | покрыт |
+| AC-35 | Ротация: второй пин в списке принимается | `accepts_the_second_pin_during_rotation` | покрыт |
+| AC-36 | Клиент собирается и работает на Windows Server 2019 без OpenSSL | CI `windows-latest` + релизная сборка | частично |
+
+## Админский CLI и эксплуатация
+
+| ID | Критерий | Проверка | Статус |
+| --- | --- | --- | --- |
+| AC-37 | `vault create` не перезаписывает существующий файл и увеличивает `generation` при update | `create_never_overwrites_an_existing_vault`, `create_then_update_bumps_generation_and_keeps_secrets` | покрыт |
+| AC-38 | Параллельная запись даёт `vault_busy`, файл не повреждается | `a_locked_vault_is_reported_as_busy` | покрыт |
+| AC-39 | `vault create --stdin` не оставляет открытый JSON на диске | план: `vault_create_from_stdin_leaves_no_plaintext` | нет |
+| AC-40 | `check` возвращает `0` на валидном конфиге и `2` на битом vault | план: `check_exits_two_on_broken_vault` | нет |
+
+## Нефункциональные
+
+| ID | Критерий | Проверка | Статус |
+| --- | --- | --- | --- |
+| AC-41 | Ни один лог не содержит значений секретов, токенов и ключей | план: `logs_never_contain_secret_values` | нет |
+| AC-42 | Отзыв лиза вступает в силу менее чем за 1 с | план: `revoke_is_visible_within_one_second` | нет |
+| AC-43 | От нажатия «Одобрить» до записи в `stdout` — не более 3 с (без учёта сети) | план: `approve_to_stdout_under_three_seconds` | нет |
+
+## Definition of Done для релиза v1
+
+1. Все AC блока P0 (AC-01…AC-40) — `покрыт`.
+2. `cargo test --workspace`, `cargo clippy -D warnings`, `cargo fmt --check` — зелёные на Windows и Linux.
+3. `scripts/validate_specs.py` — зелёный.
+4. `cargo audit` не находит уязвимостей в зависимостях.
+5. `hcl-server check` проходит на эталонном конфиге; протестирован полный цикл с реальным Telegram-ботом.
