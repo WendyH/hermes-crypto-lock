@@ -1,0 +1,82 @@
+//! The only place in the process that writes to stdout.
+
+use std::io::Write;
+
+use hcl_core::payload::ClientOutput;
+
+use crate::api::ClientError;
+use crate::guard::SensitiveBytes;
+
+/// Writes exactly one compact JSON object followed by a single newline, then
+/// flushes and wipes the buffer. Called at most once per process.
+pub fn emit(output: ClientOutput) -> Result<(), ClientError> {
+    let mut buffer = SensitiveBytes::new(
+        serde_json::to_vec(&output)
+            .map_err(|err| ClientError::Internal(format!("cannot serialize output: {err}")))?,
+    );
+    buffer.push(b'\n');
+    let stdout = std::io::stdout();
+    let mut lock = stdout.lock();
+    lock.write_all(&buffer)
+        .map_err(|err| ClientError::Internal(format!("cannot write stdout: {err}")))?;
+    lock.flush()
+        .map_err(|err| ClientError::Internal(format!("cannot flush stdout: {err}")))?;
+    drop(lock);
+    drop(output);
+    let mut buffer = buffer;
+    buffer.zeroize_now();
+    Ok(())
+}
+
+/// Serializes the one stdout object: compact, sorted keys, one trailing newline.
+pub fn render(output: &ClientOutput) -> Result<SensitiveBytes, ClientError> {
+    let mut buffer = SensitiveBytes::new(
+        serde_json::to_vec(output)
+            .map_err(|err| ClientError::Internal(format!("cannot serialize output: {err}")))?,
+    );
+    buffer.push(b'\n');
+    Ok(buffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn output() -> ClientOutput {
+        ClientOutput {
+            lease_expires_at: None,
+            proxies: BTreeMap::new(),
+            secrets: [
+                ("B".to_string(), "2".to_string()),
+                ("A".to_string(), "1".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        }
+    }
+
+    #[test]
+    fn renders_one_compact_line_with_a_single_newline() {
+        let buffer = render(&output()).unwrap();
+        let bytes: &[u8] = &buffer;
+        assert_eq!(bytes.first(), Some(&b'{'));
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        assert_eq!(bytes.iter().filter(|byte| **byte == b'\n').count(), 1);
+        assert!(!bytes.starts_with(&[0xef, 0xbb, 0xbf]));
+        let text = std::str::from_utf8(bytes).unwrap();
+        assert_eq!(
+            text,
+            "{\"lease_expires_at\":null,\"proxies\":{},\"secrets\":{\"A\":\"1\",\"B\":\"2\"}}\n"
+        );
+        assert!(!text.contains(": "));
+    }
+
+    #[test]
+    fn wipes_the_serialized_buffer_on_demand() {
+        let mut buffer = render(&output()).unwrap();
+        assert!(buffer.iter().any(|byte| *byte != 0));
+        buffer.zeroize_now();
+        assert!(buffer.iter().all(|byte| *byte == 0));
+    }
+}
