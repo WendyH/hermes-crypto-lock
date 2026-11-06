@@ -278,3 +278,36 @@ async fn parse_json<T: DeserializeOwned>(response: Response) -> Result<T, Client
     serde_json::from_slice(&bytes)
         .map_err(|err| ClientError::Internal(format!("invalid server response: {err}")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_maps_to_the_documented_exit_code() {
+        let cases = [
+            (ClientError::Internal("x".into()), ExitCode::Internal),
+            (ClientError::Config("x".into()), ExitCode::Config),
+            (ClientError::Network("x".into()), ExitCode::Network),
+            (ClientError::Auth("x".into()), ExitCode::Auth),
+            (ClientError::Denied, ExitCode::Denied),
+            (ClientError::Timeout("x".into()), ExitCode::Timeout),
+            (ClientError::Crypto("x".into()), ExitCode::Crypto),
+            (
+                ClientError::SessionClosed("x".into()),
+                ExitCode::SessionClosed,
+            ),
+            (ClientError::RateLimited("x".into()), ExitCode::RateLimited),
+            (ClientError::Interrupted, ExitCode::Timeout),
+            (
+                ClientError::BrokerUnavailable("x".into()),
+                ExitCode::Network,
+            ),
+            (ClientError::LeaseUnavailable, ExitCode::Auth),
+            (ClientError::Ipc("x".into()), ExitCode::Config),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.exit_code(), expected, "{error}");
+        }
+    }
+}
