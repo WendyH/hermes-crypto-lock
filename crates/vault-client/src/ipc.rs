@@ -275,7 +275,7 @@ where
 #[cfg(unix)]
 mod platform {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::path::PathBuf;
     use tokio::net::{UnixListener, UnixStream};
 
