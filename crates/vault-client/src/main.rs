@@ -1,24 +1,32 @@
-//! `vault-client`: one run, one delivery, no daemon.
+//! `vault-client`: one run, one delivery, or a long-lived lease broker.
 
 use std::io::Write;
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
-use hcl_config::ClientConfig;
-use hcl_core::ids::ClientId;
-use hcl_core::payload::ClientOutput;
-use hcl_core::wire::{SessionInitResponse, SessionStatusResponse};
+use hcl_config::{BrokerConfig, ClientConfig};
 use tokio::sync::watch;
-use tracing::{debug, error, info, warn};
+use tracing::{error, info};
+use zeroize::Zeroize;
 
 use vault_client::api::{ApiClient, ClientError};
-use vault_client::cli::{Cli, ExitCode};
-use vault_client::{config, crypto, logging, output, proc, tls};
+use vault_client::broker::{BrokerPolicy, BrokerState, LiveSessionSource};
+use vault_client::cli::{Cli, ExitCode, Mode};
+use vault_client::{config, ipc, logging, output, proc, session, tls};
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     proc::install_panic_hook();
     proc::harden();
     let cli = Cli::parse_args();
+    let mode = match cli.mode() {
+        Ok(mode) => mode,
+        Err(message) => {
+            report(&message);
+            return std::process::ExitCode::from(ExitCode::Config.code());
+        }
+    };
     let path = cli.config_path();
     let loaded = match config::load(&path) {
         Ok(loaded) => loaded,
@@ -28,13 +36,13 @@ async fn main() -> std::process::ExitCode {
         }
     };
     let _log_guard = logging::init(&loaded.config.log, cli.json_logs);
-    let code = match run(&loaded.config).await {
+    let code = match run(&loaded.config, mode).await {
         Ok(()) => ExitCode::Success,
         Err(err) => {
             error!(
                 exit_code = err.exit_code().code(),
                 error = %err,
-                "delivery failed"
+                "request failed"
             );
             err.exit_code()
         }
@@ -42,159 +50,154 @@ async fn main() -> std::process::ExitCode {
     std::process::ExitCode::from(code.code())
 }
 
-async fn run(config: &ClientConfig) -> Result<(), ClientError> {
-    let tls = tls::build(&config.tls).map_err(|err| ClientError::Config(err.to_string()))?;
-    let api = ApiClient::new(config, tls)?;
-    let (signal_tx, shutdown) = watch::channel(false);
-    spawn_signal_handler(signal_tx);
-    let deadline = Instant::now() + Duration::from_millis(config.timeout_ms);
+async fn run(config: &ClientConfig, mode: Mode) -> Result<(), ClientError> {
+    match mode {
+        Mode::Delivery => deliver(config).await,
+        Mode::Broker => run_broker(config).await,
+        Mode::Token { route } => print_token(config, &route).await,
+        Mode::Secrets => print_secrets(config).await,
+    }
+}
 
-    let keypair = crypto::ClientKeypair::generate();
-    info!(client = %config.client_id, "requesting a session");
-    let mut init_shutdown = shutdown.clone();
-    let init = init_with_retry(&api, &keypair, &mut init_shutdown).await?;
-    if Instant::now() >= deadline {
-        let _ = api.delete(&init.session_id.encode()).await;
-        return Err(ClientError::Timeout(
-            "deadline passed before approval".into(),
+/// One approval, one JSON object on stdout.
+async fn deliver(config: &ClientConfig) -> Result<(), ClientError> {
+    let api = api_client(config)?;
+    let (signal_tx, mut shutdown) = watch::channel(false);
+    session::spawn_signal_handler(signal_tx);
+    let acquired =
+        session::acquire(&api, &config.client_id, config.timeout_ms, &mut shutdown).await?;
+    output::emit(acquired.output)?;
+    let _ = api.ack(&acquired.session_id.encode()).await;
+    Ok(())
+}
+
+/// Long-lived broker: approval once, then RAM-fast IPC answers.
+async fn run_broker(config: &ClientConfig) -> Result<(), ClientError> {
+    let broker = broker_config(config)?;
+    let api = Arc::new(api_client(config)?);
+    let (signal_tx, shutdown) = watch::channel(false);
+    session::spawn_signal_handler(signal_tx);
+
+    // Bind first: a second broker on the same socket must fail before it asks
+    // the owner for an approval.
+    let mut listener = ipc::Listener::bind(&broker.socket).await.map_err(|err| {
+        ClientError::BrokerUnavailable(format!(
+            "cannot bind broker socket `{}`: {err}",
+            broker.socket.display()
+        ))
+    })?;
+    let source = Box::new(LiveSessionSource::new(
+        api.clone(),
+        config,
+        shutdown.clone(),
+    ));
+    let state = Arc::new(BrokerState::new(
+        source,
+        Some(api),
+        BrokerPolicy::from(broker),
+    ));
+    state.start().await?;
+    info!(
+        socket = %broker.socket.display(),
+        "broker is listening; approve the request in Telegram"
+    );
+    state.serve(&mut listener, shutdown).await
+}
+
+/// `key_cmd` mode: exactly `{"access_token","expires_in"}` on stdout.
+async fn print_token(config: &ClientConfig, route: &str) -> Result<(), ClientError> {
+    let broker = broker_config(config)?;
+    let request = ipc::Request::Token {
+        route: route.to_string(),
+    };
+    if ipc::Request::parse(&request.to_line()).is_err() {
+        return Err(ClientError::Config(format!("invalid route name `{route}`")));
+    }
+    let response: ipc::TokenResponse =
+        call_broker(&broker.socket, &request, Duration::from_secs(5)).await?;
+    let mut output = ipc::TokenOutput {
+        access_token: response.access_token,
+        expires_in: response.expires_in,
+    };
+    let result = output::emit_serialized(&output);
+    output.access_token.zeroize();
+    result
+}
+
+/// One-off read of the `direct` secrets, then the broker drops them.
+async fn print_secrets(config: &ClientConfig) -> Result<(), ClientError> {
+    let broker = broker_config(config)?;
+    let response: ipc::SecretsResponse = call_broker(
+        &broker.socket,
+        &ipc::Request::Secrets,
+        Duration::from_secs(5),
+    )
+    .await?;
+    let mut secrets = response.secrets;
+    let result = output::emit_serialized(&secrets);
+    for value in secrets.values_mut() {
+        value.zeroize();
+    }
+    result
+}
+
+async fn call_broker<T: serde::de::DeserializeOwned>(
+    socket: &Path,
+    request: &ipc::Request,
+    response_wait: Duration,
+) -> Result<T, ClientError> {
+    let raw = ipc::request(
+        socket,
+        &request.to_line(),
+        Duration::from_secs(1),
+        response_wait,
+    )
+    .await
+    .map_err(|err| ClientError::BrokerUnavailable(err.to_string()))?;
+    // The raw line may carry a lease token or every direct secret; it is wiped
+    // when `SensitiveBytes` drops. Only the `v` header is parsed eagerly, so no
+    // intermediate `serde_json::Value` holds the secret payload.
+    let text = std::str::from_utf8(&raw)
+        .map_err(|err| ClientError::Internal(format!("invalid broker response: {err}")))?;
+    let header: IpcHeader = serde_json::from_str(text)
+        .map_err(|err| ClientError::Internal(format!("invalid broker response: {err}")))?;
+    if header.v != ipc::IPC_VERSION {
+        return Err(ClientError::Ipc(
+            "broker speaks an unsupported IPC version".to_string(),
         ));
     }
-    let session_id = init.session_id;
-    info!(
-        session_id_prefix = %session_id.log_prefix(),
-        approval_channel = %init.approval_channel,
-        "session pending approval"
-    );
+    if text.contains("\"error\"") {
+        let error: ipc::ErrorResponse = serde_json::from_str(text)
+            .map_err(|err| ClientError::Internal(format!("invalid broker error: {err}")))?;
+        return Err(broker_error(error));
+    }
+    serde_json::from_str(text)
+        .map_err(|err| ClientError::Internal(format!("invalid broker response: {err}")))
+}
 
-    let result = poll_until_approved(
-        &api,
-        &init,
-        &keypair,
-        &config.client_id,
-        deadline,
-        shutdown.clone(),
-    )
-    .await;
-    match result {
-        Ok(output) => {
-            output::emit(output)?;
-            let _ = api.ack(&session_id.encode()).await;
-            Ok(())
-        }
-        Err(err) => {
-            if !matches!(err, ClientError::Interrupted) {
-                debug!(error = %err, "cancelling the session after a failure");
-            }
-            let _ = api.delete(&session_id.encode()).await;
-            Err(err)
-        }
+#[derive(serde::Deserialize)]
+struct IpcHeader {
+    v: u8,
+}
+
+fn broker_error(error: ipc::ErrorResponse) -> ClientError {
+    match error.error.code.as_str() {
+        ipc::ERROR_LEASE_EXPIRED => ClientError::LeaseUnavailable,
+        ipc::ERROR_ROUTE_NOT_ALLOWED => ClientError::Config(error.error.message),
+        ipc::ERROR_VERSION_MISMATCH => ClientError::Ipc(error.error.message),
+        _ => ClientError::Internal(error.error.message),
     }
 }
 
-async fn init_with_retry(
-    api: &ApiClient,
-    keypair: &crypto::ClientKeypair,
-    shutdown: &mut watch::Receiver<bool>,
-) -> Result<SessionInitResponse, ClientError> {
-    let first = api.init(keypair.public_base64url(), shutdown).await;
-    match first {
-        Err(ClientError::RateLimited(reason)) => {
-            warn!(%reason, "approval channel unavailable; retrying once");
-            sleep_or_shutdown(Duration::from_secs(1), shutdown).await?;
-            api.init(keypair.public_base64url(), shutdown).await
-        }
-        other => other,
-    }
+fn api_client(config: &ClientConfig) -> Result<ApiClient, ClientError> {
+    let tls = tls::build(&config.tls).map_err(|err| ClientError::Config(err.to_string()))?;
+    ApiClient::new(config, tls)
 }
 
-async fn poll_until_approved(
-    api: &ApiClient,
-    init: &SessionInitResponse,
-    keypair: &crypto::ClientKeypair,
-    client_id: &ClientId,
-    deadline: Instant,
-    mut shutdown: watch::Receiver<bool>,
-) -> Result<ClientOutput, ClientError> {
-    let session_id = init.session_id;
-    let mut poll_interval = Duration::from_millis(init.poll_interval_ms.max(250));
-    loop {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or_else(|| ClientError::Timeout("session deadline reached".into()))?;
-        if remaining.is_zero() {
-            return Err(ClientError::Timeout("session deadline reached".into()));
-        }
-        if *shutdown.borrow() {
-            return Err(ClientError::Interrupted);
-        }
-        let status = api.status(&session_id.encode(), &mut shutdown).await?;
-        match status {
-            SessionStatusResponse::Approved { payload, .. } => {
-                let opened = crypto::open(keypair, client_id, init, &payload)?;
-                return Ok(into_output(opened.payload));
-            }
-            SessionStatusResponse::Denied { .. } => return Err(ClientError::Denied),
-            SessionStatusResponse::Expired { .. } | SessionStatusResponse::Cancelled { .. } => {
-                return Err(ClientError::Timeout(
-                    "session expired or was cancelled".into(),
-                ));
-            }
-            SessionStatusResponse::Pending { poll_after_ms, .. } => {
-                if poll_after_ms > 0 {
-                    poll_interval = Duration::from_millis(poll_after_ms);
-                }
-                let wait = poll_interval.min(remaining);
-                sleep_or_shutdown(wait, &mut shutdown).await?;
-            }
-        }
-    }
-}
-
-fn into_output(mut payload: hcl_core::payload::SessionPayload) -> ClientOutput {
-    ClientOutput {
-        lease_expires_at: payload.lease_expires_at,
-        proxies: std::mem::take(&mut payload.proxies),
-        secrets: std::mem::take(&mut payload.secrets),
-    }
-}
-
-async fn sleep_or_shutdown(
-    duration: Duration,
-    shutdown: &mut watch::Receiver<bool>,
-) -> Result<(), ClientError> {
-    if *shutdown.borrow() {
-        return Err(ClientError::Interrupted);
-    }
-    tokio::select! {
-        _ = tokio::time::sleep(duration) => Ok(()),
-        _ = shutdown.changed() => Err(ClientError::Interrupted),
-    }
-}
-
-fn spawn_signal_handler(tx: watch::Sender<bool>) {
-    tokio::spawn(async move {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{signal, SignalKind};
-            let mut term = match signal(SignalKind::terminate()) {
-                Ok(stream) => stream,
-                Err(_) => {
-                    let _ = tokio::signal::ctrl_c().await;
-                    let _ = tx.send(true);
-                    return;
-                }
-            };
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
-        }
-        let _ = tx.send(true);
-    });
+fn broker_config(config: &ClientConfig) -> Result<&BrokerConfig, ClientError> {
+    config.broker.as_ref().ok_or_else(|| {
+        ClientError::Config("the config has no `broker` section; see `broker.socket`".into())
+    })
 }
 
 fn report(message: &str) {

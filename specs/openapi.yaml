@@ -7,6 +7,7 @@ info:
     Wire-контракт для vault-client и Hermes Agent. Шифрование конверта выполняется
     под эфемерный X25519-ключ клиента; внешние API-ключи в режиме `proxy` никогда не
     покидают сервер и подставляются на маршруте `/proxy/{route}/{path}`.
+    `/api/v1/lease/status` отдаёт только жизненный цикл лиза для on-host broker'а.
     Семантика состояний и раскладка AAD — в спеке hcl-crypto-protocol.
 servers:
   - url: https://vault.example.com:8443
@@ -184,6 +185,37 @@ paths:
           $ref: '#/components/responses/ClientDisabled'
         '404':
           $ref: '#/components/responses/SessionNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/lease/status:
+    get:
+      operationId: leaseStatus
+      summary: Жизненный цикл активного лиза (для on-host broker'а)
+      description: |
+        Отдаёт только состояние лиза — без секретов и идентификаторов тенанта.
+        On-host broker опрашивает эндпоинт, чтобы отзыв кнопкой в Telegram
+        вступал в силу в течение `broker.lease_check_seconds`, а не по истечении лиза.
+        Известный, но отозванный или истёкший лиз получает `200 expired_or_revoked`;
+        `401` зарезервирован для неизвестного токена.
+      security:
+        - leaseBearerAuth: []
+      responses:
+        '200':
+          description: Лиз жив либо уже отозван/истёк
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeaseStatus'
+        '401':
+          $ref: '#/components/responses/InvalidCredentials'
+        '403':
+          $ref: '#/components/responses/ClientDisabled'
         '429':
           $ref: '#/components/responses/RateLimited'
 
@@ -424,6 +456,37 @@ components:
           denied: '#/components/schemas/StatusDenied'
           expired: '#/components/schemas/StatusExpired'
           cancelled: '#/components/schemas/StatusExpired'
+
+    LeaseStatus:
+      oneOf:
+        - $ref: '#/components/schemas/LeaseActive'
+        - $ref: '#/components/schemas/LeaseExpiredOrRevoked'
+      discriminator:
+        propertyName: state
+        mapping:
+          active: '#/components/schemas/LeaseActive'
+          expired_or_revoked: '#/components/schemas/LeaseExpiredOrRevoked'
+
+    LeaseActive:
+      type: object
+      additionalProperties: false
+      required: [state, expires_at]
+      properties:
+        state:
+          type: string
+          const: active
+        expires_at:
+          type: string
+          format: date-time
+
+    LeaseExpiredOrRevoked:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state:
+          type: string
+          const: expired_or_revoked
 
     StatusPending:
       type: object

@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use hcl_config::ClientConfig;
 use hcl_core::ids::ClientId;
-use hcl_core::wire::{ErrorCode, ErrorEnvelope, SessionInitResponse, SessionStatusResponse};
+use hcl_core::wire::{
+    ErrorCode, ErrorEnvelope, LeaseStatusResponse, SessionInitResponse, SessionStatusResponse,
+};
 use reqwest::{Response, StatusCode};
 use secrecy::{ExposeSecret, SecretString};
 use serde::de::DeserializeOwned;
@@ -44,6 +46,12 @@ pub enum ClientError {
     RateLimited(String),
     #[error("interrupted")]
     Interrupted,
+    #[error("broker is unavailable: {0}")]
+    BrokerUnavailable(String),
+    #[error("lease is expired or revoked")]
+    LeaseUnavailable,
+    #[error("IPC contract mismatch: {0}")]
+    Ipc(String),
 }
 
 impl ClientError {
@@ -58,6 +66,9 @@ impl ClientError {
             Self::Crypto(_) => ExitCode::Crypto,
             Self::SessionClosed(_) => ExitCode::SessionClosed,
             Self::RateLimited(_) => ExitCode::RateLimited,
+            Self::BrokerUnavailable(_) => ExitCode::Network,
+            Self::LeaseUnavailable => ExitCode::Auth,
+            Self::Ipc(_) => ExitCode::Config,
         }
     }
 }
@@ -118,6 +129,27 @@ impl ApiClient {
             .get(self.endpoint(&format!("api/v1/session/status/{session_id}")))
             .bearer_auth(self.auth.expose_secret());
         let response = self.send(request, shutdown).await?;
+        let response = self.check(response).await?;
+        parse_json(response).await
+    }
+
+    /// Liveness of an already-issued lease. Used only by the on-host broker.
+    pub async fn lease_status(
+        &self,
+        lease_token: &str,
+    ) -> Result<LeaseStatusResponse, ClientError> {
+        let request = self
+            .http
+            .get(self.endpoint("api/v1/lease/status"))
+            .header("x-hcl-lease-token", lease_token)
+            .timeout(Duration::from_secs(5));
+        let response = request.send().await.map_err(|err| {
+            if err.is_timeout() {
+                ClientError::Timeout(err.to_string())
+            } else {
+                ClientError::Network(err.to_string())
+            }
+        })?;
         let response = self.check(response).await?;
         parse_json(response).await
     }

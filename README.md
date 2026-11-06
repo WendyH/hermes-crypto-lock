@@ -2,7 +2,7 @@
 
 Спецификация системы защиты и выдачи секретов для `Hermes Agent` на недоверенных и разделяемых серверах (включая хосты, где у других пользователей есть права локального администратора): внешние API-ключи в режиме `proxy` **никогда не покидают VPS**, а временный прокси-токен (`lease_token`) и локальные `direct`-секреты выдаются в RAM хоста только после подтверждения владельцем в Telegram и могут быть отозваны одной кнопкой.
 
-**Статус:** спеки `active`, Rust-воркспейс реализован и покрыт тестами; ветка `feat/rust-workspace` — базовая линия `spec-v1.0`. Интеграция с Hermes Agent (`specs/hermes-integration.md`) — `draft`, требует решения по lease-broker.
+**Статус:** десять спеков `active`, Rust-воркспейс и Hermes-интеграция (lease-broker + Python-плагин) реализованы и покрыты тестами.
 
 ## Реализация
 
@@ -13,7 +13,8 @@
 | `approval` | Трейты `ApprovalChannel` / `DecisionSink`, `FakeChannel` для тестов |
 | `vault-server` | Axum API, `SessionStore`/`LeaseStore`, Egress Proxy, метрики, админ-CLI |
 | `telegram-gateway` | `teloxide`-поллинг, кнопки Approve/Deny/Revoke, маршрутизация чатов |
-| `vault-client` | Одноразовый CLI: handshake, пиннинг, расшифровка, `stdout`, `ack` |
+| `vault-client` | Одноразовый CLI и lease-broker: handshake, пиннинг, IPC (named pipe/Unix-сокет), `--token`, `--secrets`, `ack` |
+| `integrations/hermes` | Secret-source плагин Hermes (`secrets_hcl.py`, stdlib), читает `direct`-секреты из broker'а |
 
 ```bash
 cargo build --release
@@ -35,6 +36,12 @@ target/release/hcl-server check --config server.yaml
 
 # выдача секретов агенту: ровно один JSON в stdout
 target/release/vault-client --config vault.yaml
+
+# долгоживущий broker на хосте: лиз в RAM + локальный IPC
+target/release/vault-client --broker --config vault.yaml
+
+# key_cmd для Hermes: только токен, из RAM broker'а
+target/release/vault-client --token --route openai --config vault.yaml
 ```
 
 Перед первым запуском создайте профиль (`token new`, `vault create`) — команды описаны в [`crates/vault-server/SPEC.md`](crates/vault-server/SPEC.md#админский-cli), пошаговый runbook — в [`deploy/README.md`](deploy/README.md).
@@ -57,7 +64,7 @@ target/release/vault-client --config vault.yaml
 | `hcl-configuration` | [`specs/configuration.md`](specs/configuration.md) | `ClientProfile`, `UpstreamRoute`, `lease_ttl_seconds`, CLI `--stdin` |
 | `hcl-api-contract` | [`specs/api-contract.md`](specs/api-contract.md) | OpenAPI 3.1 — [`specs/openapi.yaml`](specs/openapi.yaml), лимиты, ошибки |
 | `hcl-acceptance` | [`specs/acceptance.md`](specs/acceptance.md) | AC-01…AC-43 и их привязка к тестам |
-| `hcl-hermes-integration` | [`specs/hermes-integration.md`](specs/hermes-integration.md) | `key_cmd`, secret-source plugin, lease-broker на хосте |
+| `hcl-hermes-integration` | [`specs/hermes-integration.md`](specs/hermes-integration.md) | IPC v1, `key_cmd`, secret-source плагин, lease-broker и детект отзыва |
 | `hcl-vault-client` | [`crates/vault-client/SPEC.md`](crates/vault-client/SPEC.md) | CLI, вывод `secrets` + `proxies`, пиннинг, релизный профиль |
 | `hcl-vault-server` | [`crates/vault-server/SPEC.md`](crates/vault-server/SPEC.md) | Axum, `SessionStore`, `LeaseStore`, потоковый Egress Proxy, админ-CLI |
 | `hcl-telegram-gateway` | [`crates/telegram-gateway/SPEC.md`](crates/telegram-gateway/SPEC.md) | Маршрутизация, авторизация решения, кнопка живого отзыва `Revoke` |
@@ -69,7 +76,7 @@ target/release/vault-client --config vault.yaml
 - **Гибридный Secretless Egress Proxy (`proxy` + `direct`)**: для внешних HTTP/LLM API настоящий ключ (`sk-...`) никогда не покидает VPS — агент на хосте получает временный `lease_token`, привязанный к IP хоста и декларативным маршрутам `/proxy/{route}/{*path}`, который можно мгновенно отозвать кнопкой «🛑 Отозвать сессию» в Telegram.
 - **X25519 + HKDF-SHA256 + AES-256-GCM + BLAKE3** вместо RSA-4096-OAEP и Argon2id на горячем пути: эфемерная пара на сессию даёт forward secrecy, а проверка 256-битных CSPRNG-токенов через BLAKE3 за константное время защищает сервер от CPU/RAM DoS.
 - **Отказ по умолчанию и ленивая расшифровка vault**: до нажатия «Одобрить» в Telegram vault-файл не расшифровывается (количество маршрутов и секретов читается из открытого аутентифицированного заголовка `HCL1`).
-- **`stdout` клиента — единственный контракт с Hermes Agent**: ровно один JSON-объект (`secrets`, `proxies`, `lease_expires_at`) при успехе и пусто при ошибке, после чего клиент подтверждает доставку через `POST /session/{id}/ack`.
+- **Два контракта с Hermes Agent**: одноразовый режим печатает ровно один JSON-объект (`secrets`, `proxies`, `lease_expires_at`) и подтверждает доставку через `POST /session/{id}/ack`, а режим `--broker` держит лиз в RAM: `key_cmd` получает `{access_token, expires_in}` за миллисекунды, secret-source плагин — `direct`-секреты один раз.
 
 ## Остаточные риски на разделяемых серверах
 
@@ -77,4 +84,4 @@ target/release/vault-client --config vault.yaml
 
 ## Статус спеков
 
-Все восемь файлов — `status: active`: граф прошёл ревью и служит базой для реализации. `active` означает «в силе и развивается вместе с проектом», а не «готово и закрыто»: любое изменение поведения, границы или контракта обновляет соответствующую спеку в том же изменении.
+Все десять файлов — `status: active`: граф прошёл ревью и служит базой для реализации. `active` означает «в силе и развивается вместе с проектом», а не «готово и закрыто»: любое изменение поведения, границы или контракта обновляет соответствующую спеку в том же изменении.

@@ -79,7 +79,9 @@ HERMES_MASTER_KEY='...' hcl-server --config /etc/hermes-crypto-lock/server.yaml 
 `check` валидирует конфиг, расшифровывает каждый vault и проверяет наличие всех
 `proxy_routes.*.secret_key`; код `0` — успех, `2` — ошибка конфигурации.
 
-## 7. Клиент на целевом хосте
+## 7. Клиент и lease-broker на целевом хосте
+
+### 7.1 Одноразовый режим
 
 ```bash
 cp deploy/vault.example.yaml C:/ProgramData/hermes/vault.yaml
@@ -93,11 +95,68 @@ vault-client --config C:/ProgramData/hermes/vault.yaml
 ```
 
 При ошибке `stdout` пуст, причина — в `stderr` и файле лога. Коды: `2` конфиг, `3` нет конфига,
-`4` токен/профиль, `5` лиз, `6` сеть, `7` таймаут, `8` криптография.
+`4` сеть/TLS/пин, `5` токен или профиль, `6` отказ approver'а, `7` таймаут, `8` криптография.
+
+### 7.2 Broker (рекомендуется для Hermes)
+
+Добавьте в `vault.yaml` секцию `broker` (см. `deploy/vault.example.yaml`):
+
+```yaml
+broker:
+  socket: '\\.\pipe\hcl-hermes-win-prod-01'   # POSIX: /run/hermes-crypto-lock/broker.sock
+  renew_before_seconds: 600
+  auto_renew: false
+  lease_check_seconds: 10
+```
+
+Запустите broker как службу/задачу планировщика **под той же учётной записью, что и Hermes Agent**:
+named pipe на Windows по умолчанию доступен только создавшей его учётке (плюс `SYSTEM` и
+`Administrators`), а Unix-сокет — только владельцу (`0600`). Отдельная учётка допустима лишь вместе
+с явной настройкой DACL, которой в этой версии нет. Эта учётка не должна быть `LocalSystem`, если
+Hermes работает не от неё.
+
+```bash
+vault-client --broker --config C:/ProgramData/hermes/vault.yaml
+```
+
+Старт блокируется до одобрения в Telegram; после него в лог уходит `broker is listening`, а
+`--token` отвечает из RAM. Второй экземпляр на том же сокете падает до запроса одобрения.
+
+Проверка без Hermes:
+
+```bash
+vault-client --token --route openai --config C:/ProgramData/hermes/vault.yaml
+# ровно один объект: {"access_token":"hcl_lease_...","expires_in":3599}
+
+vault-client --secrets --config C:/ProgramData/hermes/vault.yaml
+# ровно один объект: {"LOCAL_DB_PASS":"..."}; повторный вызов вернёт {}
+```
+
+Коды для `--token`/`--secrets`: `0` успех, `2` нет секции `broker`/несовпадение IPC, `4` broker
+недоступен, `5` лиз истёк или отозван. `stdout` при ошибке пуст — Hermes не получит мусор.
+
+### 7.3 Провайдеры Hermes
+
+```yaml
+providers:
+  openai-via-hcl:
+    base_url: "https://vault.example.com:8443/proxy/openai/v1"
+    api_mode: chat_completions
+    key_cmd: "vault-client --token --route openai --config C:\\ProgramData\\hermes\\vault.yaml"
+```
+
+### 7.4 Secret-source плагин
+
+Скопируйте `integrations/hermes/secrets_hcl.py` в каталог плагинов Hermes как `secrets.hcl`
+(см. `integrations/hermes/README.md`). Плагин читает `direct`-секреты через IPC один раз на старте
+и не пишет в `os.environ`. Если broker не запущен — предупреждение без значений и пустой словарь
+(fail-open).
 
 ## 8. Windows
 
 - `vault-client.exe` — статический бинарник, OpenSSL не нужен.
+- Менеджер службы должен перезапускать `vault-client --broker`: остановка broker'а — это штатное
+  отключение доступа агенту на хосте.
 - Конфиг и лог — в `C:\ProgramData\hermes\`; ACL: только учётка службы и Administrators.
 - Для автозапуска — служба Windows или планировщик с учёткой, у которой нет интерактивного входа.
 - `HERMES_MASTER_KEY` на сервере, не на хосте.
@@ -122,3 +181,6 @@ vault-client --config C:/ProgramData/hermes/vault.yaml
 | `422 invalid_public_key` | низкопорядковый ключ (баг/атака) | разбираться в клиенте |
 | `vault_busy` | параллельная запись vault | повторить после завершения CLI |
 | пин-фейл | сертификат заменён, пин старый | пересчитать пин, обновить конфиг |
+| `--token` → код `4` | broker не запущен или сокет не совпадает | запустить `vault-client --broker`, проверить `broker.socket` |
+| `--token` → код `5` | лиз отозван в Telegram или истёк | сделать `renew` (перезапуск broker'а или `auto_renew`) |
+| `ipc_version_mismatch` | плагин и broker разных версий | обновить их вместе |

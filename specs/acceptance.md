@@ -92,6 +92,18 @@ tags: [acceptance, traceability, tests]
 | AC-39 | `vault create --stdin` не оставляет открытый JSON на диске | план: `vault_create_from_stdin_leaves_no_plaintext` | нет |
 | AC-40 | `check` возвращает `0` на валидном конфиге и `2` на битом vault | план: `check_exits_two_on_broken_vault` | нет |
 
+## Интеграция с Hermes Agent
+
+| ID | Критерий | Проверка | Статус |
+| --- | --- | --- | --- |
+| AC-44 | `--token` при живом broker'е печатает ровно `{"access_token","expires_in"}` и укладывается в 1 с | `the_token_mode_prints_only_the_key_cmd_object` | покрыт |
+| AC-45 | `direct`-секреты выдаются ровно один раз, не попадают в ответы token/health и после выдачи зануляются | `secrets_are_handed_out_exactly_once`, `health_reports_routes_and_expiry_but_no_values` | покрыт |
+| AC-46 | Отзыв лиза останавливает выдачу токена и `direct`-секретов: `401`/`expired_or_revoked` на прокси сразу, broker — в пределах `lease_check_seconds` | `a_revoked_lease_stops_issuing_tokens`, `a_revoked_broker_stops_handing_out_direct_secrets`, `the_token_mode_exits_five_when_the_lease_is_gone`, `a_revoked_lease_reports_expired_or_revoked` | покрыт |
+| AC-47 | Отсутствие broker'а — код `4` с пустым `stdout`; несовпадение версии IPC — явная ошибка, а не тихое усечение | `the_token_mode_exits_four_without_a_broker`, `a_version_mismatch_is_an_explicit_error` | покрыт |
+| AC-48 | `renew` подменяет лиз без рестарта Hermes; конкурентные `key_cmd` получают один и тот же лиз | `renew_swaps_the_lease_without_restarting_clients`, `concurrent_key_cmds_share_one_lease` | покрыт |
+| AC-49 | Статус лиза не раскрывает секреты/тенанта, а использование лиза с чужого IP отвергается `403` | `an_active_lease_reports_its_expiry`, `a_lease_used_from_another_address_is_rejected` | покрыт |
+| AC-50 | Hermes secret-source плагин читает `direct`-секреты через тот же IPC | `the_hermes_plugin_reads_direct_secrets_over_the_same_ipc` | покрыт |
+
 ## Нефункциональные
 
 | ID | Критерий | Проверка | Статус |

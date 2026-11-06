@@ -15,7 +15,9 @@ use hcl_config::{
     UpstreamRoute,
 };
 use hcl_core::ids::{ApprovalRef, ClientId};
-use hcl_core::token::{generate_auth_token, generate_lease_token, hash_auth_token, hash_lease_token, TokenHash};
+use hcl_core::token::{
+    generate_auth_token, generate_lease_token, hash_auth_token, hash_lease_token, TokenHash,
+};
 use secrecy::SecretString;
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -118,9 +120,7 @@ async fn call(
     peer: SocketAddr,
     authorization: Option<&str>,
 ) -> (StatusCode, serde_json::Value) {
-    let mut builder = Request::builder()
-        .method("GET")
-        .uri("/api/v1/lease/status");
+    let mut builder = Request::builder().method("GET").uri("/api/v1/lease/status");
     if let Some(value) = authorization {
         builder = builder.header(header::AUTHORIZATION, value);
     }

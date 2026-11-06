@@ -87,6 +87,7 @@ pub struct LeaseRecord {
 | `GET /api/v1/session/status/{id}` | `get_status` | Чтение состояния; при `approved` — выдача зашифрованного конверта |
 | `POST /api/v1/session/{id}/ack` | `ack_session` | CAS `approved → consumed`, удаление конверта из памяти |
 | `DELETE /api/v1/session/{id}` | `cancel_session` | CAS в `cancelled`, снятие клавиатуры |
+| `GET /api/v1/lease/status` | `lease_status` | Жизненный цикл лиза: `active` с `expires_at` или `expired_or_revoked`; без секретов и тенанта |
 | `ANY /proxy/{route}/{*path}` | `proxy_request` | Проверка `lease_token` и IP, подстановка `proxy_secrets`, потоковое проксирование |
 | `GET /api/v1/health` | `health` | `200 {"status":"ok"}` без аутентификации и без версии |
 | `GET /metrics` | `metrics` | Только на loopback-листенере; вне `bind`-адреса |
@@ -126,6 +127,15 @@ Vault на этом шаге **не** расшифровывается: ключ
 4. Применить лимит `proxy_per_minute_per_lease`.
 5. Сформировать целевой URL `route.upstream_url.join(path)` с сохранением query-строки. Удалить заголовки `Authorization`, `X-Hcl-Lease-Token`, `Host` и hop-by-hop заголовки; подставить заголовок `route.inject_header` со значением `route.inject_format`, где `{secret}` заменён на `lease.proxy_secrets[&route.secret_key]`.
 6. Отправить запрос через `upstream_client` и стримить тело ответа (включая SSE `text/event-stream`) обратно клиенту без буферизации всего ответа в памяти. Если во время стриминга владелец нажимает «🛑 Отозвать сессию» в Telegram, `revoked` переключается в `true`, и поток принудительно закрывается.
+
+### Порядок обработки `GET /api/v1/lease/status`
+
+1. Извлечь `lease_token` из `Authorization: Bearer` или `X-Hcl-Lease-Token`; вычислить BLAKE3-хеш и найти `LeaseRecord`. Неизвестный токен — `401 lease_expired_or_revoked` (без отличий от несуществующего лиза).
+2. Применить счётчик `proxy_per_minute_per_lease`.
+3. Если `bind_to_ip` и `peer_ip != lease.peer_ip` — `403 lease_ip_mismatch`.
+4. Известный лиз с `revoked == true` или `now >= expires_at` — `200 {"state":"expired_or_revoked"}`, живой — `200 {"state":"active","expires_at":...}`. Значения `proxy_secrets`, `client_id` и `approval_ref` не сериализуются.
+
+Эндпоинт нужен только on-host broker'у: без него отзыв в Telegram был бы виден лишь по истечении лиза.
 
 ## Работа с vault
 

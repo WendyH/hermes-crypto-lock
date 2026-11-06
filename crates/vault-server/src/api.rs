@@ -21,8 +21,8 @@ use hcl_core::crypto::{diffie_hellman_static, static_keypair, CryptoError};
 use hcl_core::ids::SessionId;
 use hcl_core::token::hash_lease_token;
 use hcl_core::wire::{
-    KdfParams, LeaseStatusResponse, SessionInitRequest, SessionInitResponse,
-    SessionStatusResponse, AEAD_AES_256_GCM, APPROVAL_TELEGRAM, KDF_HKDF_SHA256,
+    KdfParams, LeaseStatusResponse, SessionInitRequest, SessionInitResponse, SessionStatusResponse,
+    AEAD_AES_256_GCM, APPROVAL_TELEGRAM, KDF_HKDF_SHA256,
 };
 use rand_core::{OsRng, RngCore};
 use secrecy::{ExposeSecret, SecretString};
@@ -78,8 +78,7 @@ async fn lease_status(
     ctx: RequestContext,
     headers: HeaderMap,
 ) -> Result<Json<LeaseStatusResponse>, ApiError> {
-    let token = crate::proxy::lease_token(&headers)
-        .ok_or_else(|| ApiError::lease_expired(&ctx))?;
+    let token = crate::proxy::lease_token(&headers).ok_or_else(|| ApiError::lease_expired(&ctx))?;
     let token_hash = hash_lease_token(&token);
     state
         .limiters

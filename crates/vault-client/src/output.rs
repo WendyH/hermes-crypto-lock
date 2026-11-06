@@ -15,16 +15,33 @@ pub fn emit(output: ClientOutput) -> Result<(), ClientError> {
             .map_err(|err| ClientError::Internal(format!("cannot serialize output: {err}")))?,
     );
     buffer.push(b'\n');
+    write_stdout(&buffer)?;
+    drop(output);
+    buffer.zeroize_now();
+    Ok(())
+}
+
+/// Writes one compact JSON object followed by a single newline for the broker
+/// call modes (`--token`, `--secrets`). Same discipline as [`emit`]: one write,
+/// flushed, then the buffer is wiped.
+pub fn emit_serialized<T: serde::Serialize>(value: &T) -> Result<(), ClientError> {
+    let mut buffer = SensitiveBytes::new(
+        serde_json::to_vec(value)
+            .map_err(|err| ClientError::Internal(format!("cannot serialize output: {err}")))?,
+    );
+    buffer.push(b'\n');
+    write_stdout(&buffer)?;
+    buffer.zeroize_now();
+    Ok(())
+}
+
+fn write_stdout(buffer: &[u8]) -> Result<(), ClientError> {
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
-    lock.write_all(&buffer)
+    lock.write_all(buffer)
         .map_err(|err| ClientError::Internal(format!("cannot write stdout: {err}")))?;
     lock.flush()
         .map_err(|err| ClientError::Internal(format!("cannot flush stdout: {err}")))?;
-    drop(lock);
-    drop(output);
-    let mut buffer = buffer;
-    buffer.zeroize_now();
     Ok(())
 }
 

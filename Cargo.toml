@@ -23,7 +23,7 @@ approval = { path = "crates/approval" }
 telegram-gateway = { path = "crates/telegram-gateway" }
 
 # Async runtime and HTTP
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "sync"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "sync", "net", "io-util"] }
 tokio-stream = "0.1"
 axum = { version = "0.8", features = ["macros"] }
 axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }

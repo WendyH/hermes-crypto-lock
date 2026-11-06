@@ -238,6 +238,21 @@ mod tests {
     }
 
     #[test]
+    fn lease_status_round_trips_through_the_contract_shape() {
+        let expired: LeaseStatusResponse =
+            serde_json::from_str(r#"{"state":"expired_or_revoked"}"#).unwrap();
+        assert!(matches!(expired, LeaseStatusResponse::ExpiredOrRevoked));
+
+        let active: LeaseStatusResponse =
+            serde_json::from_str(r#"{"state":"active","expires_at":"2026-02-11T20:01:03Z"}"#)
+                .unwrap();
+        let LeaseStatusResponse::Active { expires_at } = active else {
+            panic!("expected an active lease");
+        };
+        assert_eq!(expires_at.to_rfc3339(), "2026-02-11T20:01:03+00:00");
+    }
+
+    #[test]
     fn client_output_has_stable_shape() {
         let output = ClientOutput {
             lease_expires_at: None,

@@ -10,7 +10,7 @@ tags: [api, openapi, http]
 
 # API-контракт
 
-Шесть операций (управление сессией выдачи + Secretless Egress Proxy + health), один формат ошибки, base64url во всех бинарных полях. Контракт описывает только провод: смысл полей и их криптографическая роль — в `hcl-crypto-protocol`, допустимые значения конфигурации — в `hcl-configuration`.
+Семь операций (управление сессией выдачи + Secretless Egress Proxy + состояние лиза + health), один формат ошибки, base64url во всех бинарных полях. Контракт описывает только провод: смысл полей и их криптографическая роль — в `hcl-crypto-protocol`, допустимые значения конфигурации — в `hcl-configuration`.
 
 ## OpenAPI 3.1
 
@@ -36,6 +36,7 @@ tags: [api, openapi, http]
 
 - `init` принимает `auth_token` в теле **или** в `Authorization: Bearer`. Если переданы оба и они различаются — `400 invalid_request`, а не «победил заголовок»: расхождение означает ошибку сборки конфига.
 - `status`, `ack` и `DELETE` принимают `auth_token` только в заголовке `Authorization: Bearer`.
+- `GET /api/v1/lease/status` принимает `lease_token` так же, как прокси (заголовок `Authorization: Bearer` или `X-Hcl-Lease-Token`), и проверяет привязку к IP. Он отвечает только за жизненный цикл лиза: известный отозванный или истёкший лиз — `200 expired_or_revoked`, неизвестный токен — `401 lease_expired_or_revoked`. Никаких секретов, маршрутов и идентификаторов тенанта в ответе нет: эндпоинт существует для того, чтобы on-host broker замечал отзыв в Telegram за `broker.lease_check_seconds`, а не ждал истечения лиза.
 - `/proxy/{route}/{*path}` принимает `lease_token` в `Authorization: Bearer <lease_token>` (или в заголовке `X-Hcl-Lease-Token`, если стандартный SDK клиента кладёт `lease_token` как API-ключ в другой заголовок — например, `x-api-key` для Anthropic). Перед отправкой запроса во внешний API сервер **удаляет** `lease_token` и подставляет реальный секрет согласно `inject_header` / `inject_format` маршрута.
 - Проверка `auth_token` и `lease_token` — доменный `BLAKE3-256` и сравнение через `subtle::ConstantTimeEq`. Неизвестный `client_id` и неверный токен дают одинаковый `401 invalid_credentials`, чтобы нельзя было перечислить тенантов.
 - При несовпадении IP-адреса запроса к `/proxy` с IP, для которого был выпущен лиз (`bind_lease_to_peer_ip: true`), возвращается `403 lease_ip_mismatch`; при истёкшем или отозванном кнопкой в Telegram лизе — `401 lease_expired_or_revoked`.
@@ -64,6 +65,7 @@ tags: [api, openapi, http]
 | `init` | 20/мин | адрес пира | `429 rate_limited` |
 | `status` | 60/мин | `client_id` | `429 rate_limited` |
 | `/proxy/*` | 300/мин (`proxy_per_minute_per_lease`) | `lease_id` | `429 rate_limited` |
+| `/lease/status` | тот же счётчик `proxy_per_minute_per_lease` | `lease_id` | `429 rate_limited` |
 | Параллельные сессии | `max_pending_sessions` (1) | `client_id` | `409 session_already_pending` |
 
 Ответ `429` содержит `Retry-After`; клиент делает не более одного повтора на запрос, после чего завершается с кодом сетевой ошибки.

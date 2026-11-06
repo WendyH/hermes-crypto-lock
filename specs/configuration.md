@@ -265,6 +265,13 @@ tls:
 timeout_ms: 150000
 poll_interval_ms: 1000
 
+# Необязательно: режимы --broker, --token и --secrets (hcl-hermes-integration)
+broker:
+  socket: '\\.\pipe\hcl-hermes-win-prod-01'   # POSIX: /run/hermes-crypto-lock/broker.sock
+  renew_before_seconds: 600
+  auto_renew: false
+  lease_check_seconds: 10
+
 log:
   level: "warn"
   file: null   # null => кэш-каталог ОС
@@ -283,7 +290,22 @@ pub struct ClientConfig {
     #[serde(default = "default_poll_ms")]
     pub poll_interval_ms: u64,
     #[serde(default)]
+    pub broker: Option<BrokerConfig>,
+    #[serde(default)]
     pub log: LogConfig,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerConfig {
+    /// Named pipe `\\.\pipe\hcl-<client_id>` (Windows) или absolute path (POSIX).
+    pub socket: PathBuf,
+    #[serde(default = "default_renew_before")]   // 600, диапазон 60..=3600
+    pub renew_before_seconds: u64,
+    #[serde(default)]                              // false: продление — решение человека
+    pub auto_renew: bool,
+    #[serde(default = "default_lease_check")]    // 10, диапазон 5..=60
+    pub lease_check_seconds: u64,
 }
 
 #[derive(serde::Deserialize)]
@@ -298,7 +320,7 @@ pub struct ClientTlsConfig {
 /// base64url (без паддинга) от SHA-256 по DER SubjectPublicKeyInfo.
 pub struct SpkiPin([u8; 32]);
 
-#[derive(Debug, Default, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogConfig {
     #[serde(default = "default_log_level")]
@@ -307,6 +329,8 @@ pub struct LogConfig {
     #[serde(default)]
     pub file: Option<PathBuf>,
 }
+
+// Default: level = "warn", file = None — конфиг без секции `log` валиден.
 ```
 
 `server_url` обязан иметь схему `https`; `http://` отвергается на этапе загрузки. `verify_platform_roots: false` означает «использовать только встроенный набор корней `webpki-roots`», а не «не проверять цепочку»: отключить проверку сертификата через конфиг нельзя (см. `hcl-vault-client`).
@@ -384,6 +408,8 @@ pub struct LogConfig {
 | TTL и `max_pending_sessions` в допустимом диапазоне | `exit 2` |
 
 Ошибки валидации печатаются в `stderr` как список «путь в YAML → причина», без содержимого полей, помеченных секретными.
+
+Клиент валидирует `vault.yaml` самостоятельно (код `2`): `https://` и непустые `pin_sha256`; `poll_interval_ms` в `250..=5000`; `timeout_ms > 0`; при наличии секции `broker` — платформенный вид `socket` (named pipe `\\.\pipe\...` на Windows, абсолютный путь на POSIX), `renew_before_seconds` в `60..=3600`, `lease_check_seconds` в `5..=60`.
 
 ## Перезагрузка конфигурации
 
