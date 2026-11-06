@@ -9,13 +9,10 @@ use crate::guard::SensitiveBytes;
 
 /// Writes exactly one compact JSON object followed by a single newline, then
 /// flushes and wipes the buffer. Called at most once per process.
-pub fn emit(output: ClientOutput) -> Result<(), ClientError> {
-    let mut buffer = SensitiveBytes::new(
-        serde_json::to_vec(&output)
-            .map_err(|err| ClientError::Internal(format!("cannot serialize output: {err}")))?,
-    );
-    buffer.push(b'\n');
+pub fn emit(mut output: ClientOutput) -> Result<(), ClientError> {
+    let mut buffer = render(&output)?;
     write_stdout(&buffer)?;
+    output.zeroize_now();
     drop(output);
     buffer.zeroize_now();
     Ok(())
@@ -25,10 +22,9 @@ pub fn emit(output: ClientOutput) -> Result<(), ClientError> {
 /// call modes (`--token`, `--secrets`). Same discipline as [`emit`]: one write,
 /// flushed, then the buffer is wiped.
 pub fn emit_serialized<T: serde::Serialize>(value: &T) -> Result<(), ClientError> {
-    let mut buffer = SensitiveBytes::new(
-        serde_json::to_vec(value)
-            .map_err(|err| ClientError::Internal(format!("cannot serialize output: {err}")))?,
-    );
+    let mut buffer = SensitiveBytes::with_capacity(512);
+    serde_json::to_writer(&mut buffer, value)
+        .map_err(|err| ClientError::Internal(format!("cannot serialize output: {err}")))?;
     buffer.push(b'\n');
     write_stdout(&buffer)?;
     buffer.zeroize_now();
@@ -47,10 +43,20 @@ fn write_stdout(buffer: &[u8]) -> Result<(), ClientError> {
 
 /// Serializes the one stdout object: compact, sorted keys, one trailing newline.
 pub fn render(output: &ClientOutput) -> Result<SensitiveBytes, ClientError> {
-    let mut buffer = SensitiveBytes::new(
-        serde_json::to_vec(output)
-            .map_err(|err| ClientError::Internal(format!("cannot serialize output: {err}")))?,
-    );
+    let capacity = 128
+        + output
+            .secrets
+            .iter()
+            .map(|(key, value)| key.len() + value.len() + 8)
+            .sum::<usize>()
+        + output
+            .proxies
+            .iter()
+            .map(|(route, lease)| route.len() + lease.base_url.len() + lease.lease_token.len() + 48)
+            .sum::<usize>();
+    let mut buffer = SensitiveBytes::with_capacity(capacity);
+    serde_json::to_writer(&mut buffer, output)
+        .map_err(|err| ClientError::Internal(format!("cannot serialize output: {err}")))?;
     buffer.push(b'\n');
     Ok(buffer)
 }

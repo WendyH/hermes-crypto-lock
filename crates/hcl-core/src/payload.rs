@@ -27,9 +27,16 @@ impl std::fmt::Debug for ProxyLease {
     }
 }
 
+impl ProxyLease {
+    /// Wipes the lease token in place. `Drop` calls the same method.
+    pub fn zeroize_now(&mut self) {
+        self.lease_token.zeroize();
+    }
+}
+
 impl Drop for ProxyLease {
     fn drop(&mut self) {
-        self.lease_token.zeroize();
+        self.zeroize_now();
     }
 }
 
@@ -49,13 +56,21 @@ pub struct SessionPayload {
 
 impl SessionPayload {
     pub const SCHEMA_VERSION: u16 = 1;
+
+    /// Wipes every direct secret and every proxy lease token in place.
+    pub fn zeroize_now(&mut self) {
+        for value in self.secrets.values_mut() {
+            value.zeroize();
+        }
+        for lease in self.proxies.values_mut() {
+            lease.zeroize_now();
+        }
+    }
 }
 
 impl Drop for SessionPayload {
     fn drop(&mut self) {
-        for value in self.secrets.values_mut() {
-            value.zeroize();
-        }
+        self.zeroize_now();
     }
 }
 
@@ -68,11 +83,22 @@ pub struct ClientOutput {
     pub secrets: BTreeMap<String, String>,
 }
 
-impl Drop for ClientOutput {
-    fn drop(&mut self) {
+impl ClientOutput {
+    /// Wipes what is about to be written to `stdout`. `Drop` calls the same
+    /// method, so the values do not outlive the delivery.
+    pub fn zeroize_now(&mut self) {
         for value in self.secrets.values_mut() {
             value.zeroize();
         }
+        for lease in self.proxies.values_mut() {
+            lease.zeroize_now();
+        }
+    }
+}
+
+impl Drop for ClientOutput {
+    fn drop(&mut self) {
+        self.zeroize_now();
     }
 }
 
@@ -97,5 +123,52 @@ mod tests {
             json,
             r#"{"lease_expires_at":null,"proxies":{},"secrets":{"A":"1","B":"2"}}"#
         );
+    }
+
+    fn lease() -> ProxyLease {
+        ProxyLease {
+            base_url: "https://vault.example.com:8443/proxy/openai/v1".to_string(),
+            lease_token: "hcl_lease_secret_value".to_string(),
+        }
+    }
+
+    #[test]
+    fn zeroizes_payload_secrets_and_lease_tokens() {
+        use chrono::Utc;
+
+        let mut payload = SessionPayload {
+            client_id: ClientId::parse("tenant-a").unwrap(),
+            issued_at: Utc::now(),
+            lease_expires_at: None,
+            proxies: [("openai".to_string(), lease())].into_iter().collect(),
+            schema_version: SessionPayload::SCHEMA_VERSION,
+            secrets: [("ANTHROPIC_API_KEY".to_string(), "sk-test".to_string())]
+                .into_iter()
+                .collect(),
+            session_id: SessionId::generate(),
+        };
+        payload.zeroize_now();
+        assert!(
+            payload.secrets["ANTHROPIC_API_KEY"].is_empty(),
+            "the direct secret must be wiped"
+        );
+        assert!(
+            payload.proxies["openai"].lease_token.is_empty(),
+            "the lease token must be wiped"
+        );
+    }
+
+    #[test]
+    fn zeroizes_client_output_secrets_and_lease_tokens() {
+        let mut output = ClientOutput {
+            lease_expires_at: None,
+            proxies: [("openai".to_string(), lease())].into_iter().collect(),
+            secrets: [("ANTHROPIC_API_KEY".to_string(), "sk-test".to_string())]
+                .into_iter()
+                .collect(),
+        };
+        output.zeroize_now();
+        assert!(output.secrets["ANTHROPIC_API_KEY"].is_empty());
+        assert!(output.proxies["openai"].lease_token.is_empty());
     }
 }

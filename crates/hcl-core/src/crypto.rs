@@ -265,6 +265,26 @@ mod tests {
     }
 
     #[test]
+    fn wipes_the_decrypted_payload_on_demand() {
+        use zeroize::Zeroize;
+
+        let key = [9u8; 32];
+        let plaintext = br#"{"ANTHROPIC_API_KEY":"sk-test-secret"}"#;
+        let envelope = encrypt_envelope_with_nonce(&key, plaintext, b"aad", &[2u8; 12]).unwrap();
+        let mut decrypted = decrypt_envelope(&key, &envelope, b"aad").unwrap();
+        assert_eq!(&decrypted[..], plaintext);
+        assert!(decrypted
+            .windows(14)
+            .any(|window| window == b"sk-test-secret"));
+
+        decrypted.zeroize();
+        assert!(
+            decrypted.is_empty(),
+            "zeroize must clear the decrypted plaintext buffer"
+        );
+    }
+
+    #[test]
     fn rejects_tampered_aad_and_ciphertext() {
         let key = [7u8; 32];
         let envelope = encrypt_envelope_with_nonce(&key, b"payload", b"aad", &[1u8; 12]).unwrap();
