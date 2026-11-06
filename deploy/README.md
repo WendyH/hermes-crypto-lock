@@ -122,6 +122,15 @@ vault-client --broker --config C:/ProgramData/hermes/vault.yaml
 Старт блокируется до одобрения в Telegram; после него в лог уходит `broker is listening`, а
 `--token` отвечает из RAM. Второй экземпляр на том же сокете падает до запроса одобрения.
 
+Готовые примеры запуска:
+
+- Linux: [`deploy/systemd/hcl-broker.service`](systemd/hcl-broker.service) → `/etc/systemd/system/`,
+  сокет в конфиге `/run/hermes-crypto-lock/broker.sock` (создаётся `RuntimeDirectory=0700`),
+  `systemctl enable --now hcl-broker`.
+- Windows: [`deploy/windows/install-broker-service.ps1`](windows/install-broker-service.ps1) из
+  PowerShell администратора — задача планировщика на старт системы, с автоперезапуском. Она
+  регистрируется под текущей учётной записью: запускайте скрипт под той же учёткой, что и Hermes.
+
 Проверка без Hermes:
 
 ```bash
