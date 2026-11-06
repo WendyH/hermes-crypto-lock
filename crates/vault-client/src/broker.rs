@@ -79,6 +79,9 @@ impl SessionSource for LiveSessionSource {
         let mut shutdown = self.shutdown.clone();
         let acquired =
             session::acquire(&self.api, &self.client_id, self.timeout_ms, &mut shutdown).await?;
+        // The broker keeps the payload in RAM for the whole lease, so it acks as
+        // soon as the approval cycle succeeded (before IPC starts accepting).
+        let _ = self.api.ack(&acquired.session_id.encode()).await;
         Ok(acquired.output)
     }
 }

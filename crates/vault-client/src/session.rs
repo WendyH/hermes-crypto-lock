@@ -49,10 +49,7 @@ pub async fn acquire(
 
     let result = poll_until_approved(api, &init, &keypair, client_id, deadline, shutdown).await;
     match result {
-        Ok(output) => {
-            let _ = api.ack(&session_id.encode()).await;
-            Ok(Acquired { session_id, output })
-        }
+        Ok(output) => Ok(Acquired { session_id, output }),
         Err(err) => {
             if !matches!(err, ClientError::Interrupted) {
                 debug!(error = %err, "cancelling the session after a failure");
