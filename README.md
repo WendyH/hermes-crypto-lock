@@ -23,7 +23,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 python scripts/validate_specs.py
 ```
 
-CI (`.github/workflows/ci.yml`) прогоняет это на Ubuntu и Windows, плюс `cargo audit`.
+CI (`.github/workflows/ci.yml`) прогоняет это на Ubuntu и Windows, плюс `cargo audit`
+и проверку, что в графе зависимостей и в таблице импортов релизного бинарника нет OpenSSL
+(AC-36: MSVC-сборка со статическим CRT, только системные DLL).
 
 Бинарники: `target/release/hcl-server` (сервер + админ-CLI) и `target/release/vault-client` (command helper для Hermes Agent). Telegram-шлюз запускается внутри `hcl-server`; отдельного процесса нет.
 

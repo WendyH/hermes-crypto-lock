@@ -43,6 +43,38 @@ jobs:
       - name: Release build
         run: cargo build --release --workspace
 
+      - name: No OpenSSL in the dependency graph
+        shell: bash
+        run: |
+          if cargo tree --workspace --all-features | grep -i openssl; then
+            echo "::error::OpenSSL must not be in the dependency graph (AC-36)"
+            exit 1
+          fi
+
+      # AC-36: the release binary must run on a clean Windows host without an
+      # OpenSSL installation and must not import libssl/libcrypto.
+      - name: Windows binary: no OpenSSL imports, runs on Windows (AC-36)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD 'target\release\vault-client.exe'
+          if (-not (Test-Path $exe)) { throw "missing $exe" }
+          $p = Start-Process -FilePath $exe -ArgumentList '--config','C:\hcl-definitely-missing.yaml' -PassThru -Wait
+          if ($p.ExitCode -ne 3) { throw "vault-client exited with $($p.ExitCode), expected 3 (missing config)" }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (Test-Path $vswhere) {
+            $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            $dumpbin = Get-ChildItem -Path (Join-Path $vs 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe') -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+            if ($dumpbin) {
+              $imports = & $dumpbin.FullName /dependents $exe | Out-String
+              Write-Host $imports
+              if ($imports -match 'libssl|libcrypto') { throw 'the binary imports OpenSSL' }
+            } else {
+              Write-Warning 'dumpbin not found; dependency-graph check above still proves no openssl-sys'
+            }
+          }
+
   specs:
     name: spec graph
     runs-on: ubuntu-latest

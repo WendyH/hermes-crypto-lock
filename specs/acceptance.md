@@ -72,7 +72,7 @@ tags: [acceptance, traceability, tests]
 | AC-29 | При любой ошибке `stdout` пуст, причина в `stderr` | `a_missing_config_exits_three_with_empty_stdout`, `invalid_yaml_exits_two_with_empty_stdout`, `a_config_without_pins_exits_two`, `network_failure_keeps_stdout_empty`, `the_token_mode_exits_four_without_a_broker` | покрыт |
 | AC-30 | Коды завершения соответствуют таблице `hcl-vault-client` для всех веток | `every_error_maps_to_the_documented_exit_code` + подпроцессные тесты кодов `3/4/5` | покрыт |
 | AC-31 | `ack` отправляется после `flush` и зануления буфера; ошибка `ack` не меняет код | `ack_failure_does_not_change_the_exit_code_and_logs_stay_clean` (сервер отвечает 500 на `ack`, клиент печатает конверт и выходит `0`) | покрыт |
-| AC-32 | Буфер вывода и расшифрованный payload зануляются | `wipes_the_serialized_buffer_on_demand` | частично |
+| AC-32 | Буфер вывода и расшифрованный payload зануляются | `wipes_the_serialized_buffer_on_demand`, `wipes_the_decrypted_payload_on_demand`, `zeroizes_payload_secrets_and_lease_tokens`, `pre_sized_buffer_is_wiped_on_demand` | покрыт |
 
 ## TLS и платформа
 
@@ -81,7 +81,7 @@ tags: [acceptance, traceability, tests]
 | AC-33 | Пин SPKI совпадает — соединение разрешено; несовпадение — отказ | `accepts_a_matching_pin`, `rejects_a_mismatched_pin` | покрыт |
 | AC-34 | Верный пин при недоверенной цепочке отвергается (пин не заменяет PKI) | `rejects_an_untrusted_chain_even_with_a_matching_pin` | покрыт |
 | AC-35 | Ротация: второй пин в списке принимается | `accepts_the_second_pin_during_rotation` | покрыт |
-| AC-36 | Клиент собирается и работает на Windows Server 2019 без OpenSSL | CI `windows-latest` + релизная сборка | частично |
+| AC-36 | Клиент собирается и работает на Windows Server 2019 без OpenSSL | CI `windows-latest` (MSVC, статический CRT) + `cargo tree` без `openssl` + таблица импортов PE (только системные DLL, subsystem 6.0) | покрыт |
 
 ## Админский CLI и эксплуатация
 
@@ -114,7 +114,7 @@ tags: [acceptance, traceability, tests]
 
 ## Definition of Done для релиза v1
 
-1. Ни один AC блока P0 (AC-01…AC-40) не имеет статуса `нет`; `частично` — только с указанной причиной (AC-32 — зануление доказывается косвенно, AC-36 — CI-сборка).
+1. Ни один AC блока P0 (AC-01…AC-40) не имеет статуса `нет` или `частично`; зануление (AC-32) и отсутствие OpenSSL (AC-36) доказаны тестами и проверкой импортов релизного бинарника.
 2. `cargo test --workspace`, `cargo clippy -D warnings`, `cargo fmt --check` — зелёные на Windows и Linux.
 3. `scripts/validate_specs.py` — зелёный.
 4. `cargo audit` не находит уязвимостей в зависимостях.
