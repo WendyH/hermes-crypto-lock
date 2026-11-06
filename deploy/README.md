@@ -3,20 +3,24 @@
 > Установка с нуля — в [`INSTALL.md`](INSTALL.md). Этот файл — runbook
 > для уже работающего стенда: ротация, отзыв, диагностика.
 
-
 Короткий runbook для первого стенда. Полные правила — в `specs/configuration.md` и
 `crates/vault-server/SPEC.md`.
 
 ## 1. Мастер-ключ
 
-32 случайных байта в стандартном base64 (с паддингом), только в памяти процесса:
+`install-server.sh` сам создаёт `/etc/hermes-crypto-lock/server.env` с ключом
+(0600/0640 root:hermes-crypto-lock) и подключает его через systemd
+`EnvironmentFile=`. Ключ живёт только в памяти процесса: 32 случайных байта в
+стандартном base64, на диск в открытом виде не пишется.
+
+Если ставите вручную:
 
 ```bash
-python -c "import os,base64; print(base64.b64encode(os.urandom(32)).decode())"
+python3 -c "import os,base64; print(base64.b64encode(os.urandom(32)).decode())"
 ```
 
-Полученную строку положи в `HERMES_MASTER_KEY` (systemd `Environment=`, Windows — переменная
-службы или `setx /M`). В файл рядом с конфигом ключ не записывать.
+Полученную строку положи в `HERMES_MASTER_KEY` (systemd `Environment=` или
+`EnvironmentFile=`). Не храните её рядом с vault.
 
 ## 2. Конфиг сервера
 
