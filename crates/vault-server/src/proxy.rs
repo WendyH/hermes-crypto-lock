@@ -188,7 +188,7 @@ async fn proxy_request(
     Ok(response)
 }
 
-fn lease_token(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn lease_token(headers: &HeaderMap) -> Option<String> {
     if let Some(value) = headers.get("x-hcl-lease-token") {
         return value.to_str().ok().map(ToOwned::to_owned);
     }

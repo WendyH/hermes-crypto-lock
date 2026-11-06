@@ -87,6 +87,18 @@ pub enum SessionStatusResponse {
     },
 }
 
+/// Response of `GET /api/v1/lease/status`. Carries no secrets and no tenant
+/// identifiers: the broker only needs to know whether the lease still works.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum LeaseStatusResponse {
+    Active {
+        #[serde(with = "crate::timestamp::rfc3339_secs")]
+        expires_at: DateTime<Utc>,
+    },
+    ExpiredOrRevoked,
+}
+
 impl SessionStatusResponse {
     pub fn session_id(&self) -> &SessionId {
         match self {

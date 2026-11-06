@@ -19,9 +19,10 @@ use axum::{Json, Router};
 use chrono::{Duration as ChronoDuration, Utc};
 use hcl_core::crypto::{diffie_hellman_static, static_keypair, CryptoError};
 use hcl_core::ids::SessionId;
+use hcl_core::token::hash_lease_token;
 use hcl_core::wire::{
-    KdfParams, SessionInitRequest, SessionInitResponse, SessionStatusResponse, AEAD_AES_256_GCM,
-    APPROVAL_TELEGRAM, KDF_HKDF_SHA256,
+    KdfParams, LeaseStatusResponse, SessionInitRequest, SessionInitResponse,
+    SessionStatusResponse, AEAD_AES_256_GCM, APPROVAL_TELEGRAM, KDF_HKDF_SHA256,
 };
 use rand_core::{OsRng, RngCore};
 use secrecy::{ExposeSecret, SecretString};
@@ -34,6 +35,7 @@ use tracing::{error, info, warn};
 
 use crate::envelope::{self, EnvelopeError, EnvelopeInput};
 use crate::error::{ApiError, RequestContext};
+use crate::lease::LeaseCheck;
 use crate::registry::ProfileEntry;
 use crate::session::{SessionRecord, SessionState};
 use crate::state::AppState;
@@ -50,6 +52,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/session/status/{session_id}", get(get_status))
         .route("/api/v1/session/{session_id}/ack", post(ack_session))
         .route("/api/v1/session/{session_id}", delete(cancel_session))
+        .route("/api/v1/lease/status", get(lease_status))
         .route("/api/v1/health", get(health))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
@@ -64,6 +67,36 @@ pub fn router(state: Arc<AppState>) -> Router {
 
 async fn health() -> impl IntoResponse {
     (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
+}
+
+/// Lease liveness for the on-host broker: no secrets, no client identifiers.
+/// The broker polls this so a Telegram revoke takes effect within one poll
+/// interval instead of at lease expiry.
+async fn lease_status(
+    State(state): State<Arc<AppState>>,
+    ClientIp(peer_ip): ClientIp,
+    ctx: RequestContext,
+    headers: HeaderMap,
+) -> Result<Json<LeaseStatusResponse>, ApiError> {
+    let token = crate::proxy::lease_token(&headers)
+        .ok_or_else(|| ApiError::lease_expired(&ctx))?;
+    let token_hash = hash_lease_token(&token);
+    state
+        .limiters
+        .proxy_per_lease
+        .check(&hcl_core::base64url::encode(&token_hash))
+        .map_err(|retry| ApiError::rate_limited(&ctx, retry))?;
+    let lease = state
+        .leases
+        .get(&token_hash)
+        .ok_or_else(|| ApiError::lease_expired(&ctx))?;
+    match lease.check(Utc::now(), peer_ip) {
+        LeaseCheck::Active => Ok(Json(LeaseStatusResponse::Active {
+            expires_at: lease.expires_at,
+        })),
+        LeaseCheck::ExpiredOrRevoked => Ok(Json(LeaseStatusResponse::ExpiredOrRevoked)),
+        LeaseCheck::IpMismatch => Err(ApiError::lease_ip_mismatch(&ctx)),
+    }
 }
 
 async fn request_context(mut request: Request, next: Next) -> Response {

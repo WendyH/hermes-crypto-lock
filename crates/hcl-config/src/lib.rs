@@ -354,7 +354,38 @@ pub struct ClientConfig {
     #[serde(default = "default_poll_ms")]
     pub poll_interval_ms: u64,
     #[serde(default)]
+    pub broker: Option<BrokerConfig>,
+    #[serde(default)]
     pub log: LogConfig,
+}
+
+/// Local IPC endpoint of `vault-client --broker` and its refresh policy.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerConfig {
+    /// Named pipe (`\\.\pipe\hcl-<client_id>`) on Windows, socket path on POSIX.
+    pub socket: PathBuf,
+    /// How long before lease expiry the broker logs `lease_expiring` / renews.
+    #[serde(default = "default_renew_before")]
+    pub renew_before_seconds: u64,
+    /// Renewal always needs a fresh human approval; this only automates the
+    /// request. Off by default: the owner decides when to renew.
+    #[serde(default)]
+    pub auto_renew: bool,
+    /// How often the broker asks the server whether the lease is still alive.
+    #[serde(default = "default_lease_check")]
+    pub lease_check_seconds: u64,
+}
+
+impl fmt::Debug for BrokerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BrokerConfig")
+            .field("socket", &self.socket)
+            .field("renew_before_seconds", &self.renew_before_seconds)
+            .field("auto_renew", &self.auto_renew)
+            .field("lease_check_seconds", &self.lease_check_seconds)
+            .finish()
+    }
 }
 
 impl fmt::Debug for ClientConfig {
@@ -366,6 +397,7 @@ impl fmt::Debug for ClientConfig {
             .field("tls", &self.tls)
             .field("timeout_ms", &self.timeout_ms)
             .field("poll_interval_ms", &self.poll_interval_ms)
+            .field("broker", &self.broker)
             .field("log", &self.log)
             .finish()
     }
@@ -422,7 +454,7 @@ impl<'de> Deserialize<'de> for SpkiPin {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogConfig {
     #[serde(default = "default_log_level")]
@@ -430,6 +462,15 @@ pub struct LogConfig {
     /// `None` — write into the OS cache directory.
     #[serde(default)]
     pub file: Option<PathBuf>,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            level: default_log_level(),
+            file: None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -474,6 +515,12 @@ fn default_timeout_ms() -> u64 {
 }
 fn default_poll_ms() -> u64 {
     1_000
+}
+fn default_renew_before() -> u64 {
+    600
+}
+fn default_lease_check() -> u64 {
+    10
 }
 fn default_log_level() -> String {
     "warn".to_string()
@@ -667,6 +714,31 @@ impl ClientConfig {
         if self.log.level.is_empty() {
             errors.push("log.level", "must not be empty");
         }
+        if let Some(broker) = &self.broker {
+            let socket = broker.socket.to_string_lossy();
+            #[cfg(windows)]
+            {
+                if !socket.starts_with("\\\\.\\pipe\\") {
+                    errors.push(
+                        "broker.socket",
+                        "must be a named pipe path (\\\\.\\pipe\\hcl-<client_id>)",
+                    );
+                }
+            }
+            #[cfg(unix)]
+            {
+                let _ = socket;
+                if !broker.socket.is_absolute() {
+                    errors.push("broker.socket", "must be an absolute socket path");
+                }
+            }
+            if !(60..=3600).contains(&broker.renew_before_seconds) {
+                errors.push("broker.renew_before_seconds", "must be within 60..=3600");
+            }
+            if !(5..=60).contains(&broker.lease_check_seconds) {
+                errors.push("broker.lease_check_seconds", "must be within 5..=60");
+            }
+        }
         errors.into_result()
     }
 }
@@ -829,11 +901,77 @@ mod tests {
             },
             timeout_ms: 150_000,
             poll_interval_ms: 1_000,
+            broker: None,
             log: LogConfig::default(),
         };
         let err = config.validate().unwrap_err().to_string();
         assert!(err.contains("https"), "{err}");
         assert!(err.contains("SPKI"), "{err}");
+    }
+
+    #[test]
+    fn broker_section_is_parsed_and_validated() {
+        let socket = if cfg!(windows) {
+            r"\\.\pipe\hcl-test"
+        } else {
+            "/run/hermes-crypto-lock/broker.sock"
+        };
+        let yaml = format!(
+            r#"
+server_url: "https://vault.example.com:8443"
+client_id: "hermes-win-prod-01"
+auth_token: "hcl_v1_test"
+tls:
+  pin_sha256: ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+broker:
+  socket: '{socket}'
+  renew_before_seconds: 600
+  auto_renew: true
+  lease_check_seconds: 10
+"#
+        );
+        let config: ClientConfig = serde_yaml::from_str(&yaml).unwrap();
+        config.validate().unwrap();
+        let broker = config.broker.as_ref().unwrap();
+        assert_eq!(broker.renew_before_seconds, 600);
+        assert!(broker.auto_renew);
+
+        let bad = yaml
+            .replace("renew_before_seconds: 600", "renew_before_seconds: 10")
+            .replace("lease_check_seconds: 10", "lease_check_seconds: 1");
+        let err = serde_yaml::from_str::<ClientConfig>(&bad)
+            .unwrap()
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("renew_before_seconds"), "{err}");
+        assert!(err.contains("lease_check_seconds"), "{err}");
+    }
+
+    #[test]
+    fn broker_defaults_are_conservative() {
+        let socket = if cfg!(windows) {
+            r"\\.\pipe\hcl-test"
+        } else {
+            "/run/hermes-crypto-lock/broker.sock"
+        };
+        let yaml = format!(
+            r#"
+server_url: "https://vault.example.com:8443"
+client_id: "hermes-win-prod-01"
+auth_token: "hcl_v1_test"
+tls:
+  pin_sha256: ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+broker:
+  socket: '{socket}'
+"#
+        );
+        let config: ClientConfig = serde_yaml::from_str(&yaml).unwrap();
+        config.validate().unwrap();
+        let broker = config.broker.as_ref().unwrap();
+        assert_eq!(broker.renew_before_seconds, 600);
+        assert!(!broker.auto_renew, "renewal must stay a human decision");
+        assert_eq!(broker.lease_check_seconds, 10);
     }
 
     #[test]

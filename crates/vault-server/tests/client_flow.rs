@@ -162,6 +162,7 @@ async fn delivers_a_secret_after_telegram_approval() {
         },
         timeout_ms: 15_000,
         poll_interval_ms: 50,
+        broker: None,
         log: LogConfig::default(),
     };
     let rustls_config = tls::build_with_extra_roots(
