@@ -6,6 +6,7 @@ tls:
   verify_platform_roots: true
   pin_sha256:
     - "REPLACE_WITH_BASE64URL_SHA256_OF_SPKI"
+  # ca_file: 'C:\ProgramData\hermes\private-ca.pem'  # требует verify_platform_roots: false
 
 timeout_ms: 150000
 poll_interval_ms: 1000

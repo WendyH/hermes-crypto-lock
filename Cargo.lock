@@ -3043,8 +3043,10 @@ name = "vault-client"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "approval",
  "async-trait",
  "axum",
+ "axum-server",
  "base64 0.22.1",
  "chrono",
  "clap",
@@ -3071,6 +3073,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "url",
+ "vault-server",
  "webpki-roots 0.26.11",
  "windows-sys 0.59.0",
  "x25519-dalek",

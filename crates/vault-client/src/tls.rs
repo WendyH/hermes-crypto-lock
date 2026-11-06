@@ -33,7 +33,51 @@ pub fn spki_pin(certificate: &CertificateDer<'_>) -> Result<[u8; 32], TlsError> 
 }
 
 pub fn build(config: &ClientTlsConfig) -> Result<ClientConfig, TlsError> {
-    build_with_extra_roots(config, &[])
+    let roots = load_ca_file(config)?;
+    build_with_extra_roots(config, &roots)
+}
+
+/// Parses extra PEM trust anchors (`tls.ca_file`) for a private CA.
+fn load_ca_file(config: &ClientTlsConfig) -> Result<Vec<CertificateDer<'static>>, TlsError> {
+    use base64::Engine as _;
+
+    let Some(path) = config.ca_file.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| TlsError::Roots(format!("cannot read `{}`: {err}", path.display())))?;
+    let mut certificates = Vec::new();
+    let mut body = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line == "-----BEGIN CERTIFICATE-----" {
+            inside = true;
+            body.clear();
+        } else if line == "-----END CERTIFICATE-----" {
+            if inside {
+                let der = base64::engine::general_purpose::STANDARD
+                    .decode(&body)
+                    .map_err(|err| {
+                        TlsError::Roots(format!(
+                            "`{}` has an invalid certificate: {err}",
+                            path.display()
+                        ))
+                    })?;
+                certificates.push(CertificateDer::from(der));
+            }
+            inside = false;
+        } else if inside {
+            body.push_str(line);
+        }
+    }
+    if certificates.is_empty() {
+        return Err(TlsError::Roots(format!(
+            "`{}` contains no PEM certificates",
+            path.display()
+        )));
+    }
+    Ok(certificates)
 }
 
 /// Same as [`build`], with additional test roots. Pinning is still enforced.

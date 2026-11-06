@@ -41,9 +41,12 @@ x25519-dalek.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+approval.workspace = true
 axum.workspace = true
+axum-server.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
+vault-server = { path = "../vault-server" }
 
 [features]
 default = []

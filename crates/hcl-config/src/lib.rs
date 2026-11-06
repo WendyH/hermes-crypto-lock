@@ -410,6 +410,11 @@ pub struct ClientTlsConfig {
     pub verify_platform_roots: bool,
     /// Non-empty list; two pins allow rotation without downtime.
     pub pin_sha256: Vec<SpkiPin>,
+    /// Extra PEM trust anchors for a private CA. Requires
+    /// `verify_platform_roots: false` (the platform verifier cannot take them);
+    /// pinning stays mandatory and is checked after chain validation.
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
 }
 
 impl fmt::Debug for ClientTlsConfig {
@@ -417,6 +422,7 @@ impl fmt::Debug for ClientTlsConfig {
         f.debug_struct("ClientTlsConfig")
             .field("verify_platform_roots", &self.verify_platform_roots)
             .field("pin_sha256", &self.pin_sha256)
+            .field("ca_file", &self.ca_file)
             .finish()
     }
 }
@@ -705,6 +711,12 @@ impl ClientConfig {
                 "at least one SPKI pin is required (pinning is not optional)",
             );
         }
+        if self.tls.ca_file.is_some() && self.tls.verify_platform_roots {
+            errors.push(
+                "tls.ca_file",
+                "extra PEM roots require verify_platform_roots: false",
+            );
+        }
         if !(250..=5000).contains(&self.poll_interval_ms) {
             errors.push("poll_interval_ms", "must be within 250..=5000");
         }
@@ -898,6 +910,7 @@ mod tests {
             tls: ClientTlsConfig {
                 verify_platform_roots: true,
                 pin_sha256: Vec::new(),
+                ca_file: None,
             },
             timeout_ms: 150_000,
             poll_interval_ms: 1_000,
@@ -907,6 +920,29 @@ mod tests {
         let err = config.validate().unwrap_err().to_string();
         assert!(err.contains("https"), "{err}");
         assert!(err.contains("SPKI"), "{err}");
+    }
+
+    #[test]
+    fn ca_file_requires_the_builtin_root_store() {
+        let mut config = ClientConfig {
+            server_url: Url::parse("https://vault.example.com:8443").unwrap(),
+            client_id: ClientId::parse("hermes-win-prod-01").unwrap(),
+            auth_token: SecretString::from("hcl_v1_x".to_string()),
+            tls: ClientTlsConfig {
+                verify_platform_roots: true,
+                pin_sha256: vec![SpkiPin::from_bytes([0u8; 32])],
+                ca_file: Some(PathBuf::from("ca.pem")),
+            },
+            timeout_ms: 150_000,
+            poll_interval_ms: 1_000,
+            broker: None,
+            log: LogConfig::default(),
+        };
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("ca_file"), "{err}");
+
+        config.tls.verify_platform_roots = false;
+        config.validate().unwrap();
     }
 
     #[test]

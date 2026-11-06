@@ -159,6 +159,7 @@ async fn delivers_a_secret_after_telegram_approval() {
         tls: ClientTlsConfig {
             verify_platform_roots: false,
             pin_sha256: vec![SpkiPin::from_bytes(pin)],
+            ca_file: None,
         },
         timeout_ms: 15_000,
         poll_interval_ms: 50,

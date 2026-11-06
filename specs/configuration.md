@@ -261,6 +261,7 @@ tls:
   pin_sha256:
     - "Xn0Y3p2S8pQ1r4V6t8W0yA2bC4dE6fG8hI0jK2lM4n"
     - "Ab1Cd3Ef5Gh7Ij9Kl1Mn3Op5Qr7St9Uv1Wx3Yz5Ab7C"
+  ca_file: null   # PEM-корни частного CA; требует verify_platform_roots: false
 
 timeout_ms: 150000
 poll_interval_ms: 1000
@@ -315,6 +316,10 @@ pub struct ClientTlsConfig {
     pub verify_platform_roots: bool,
     /// Непустой список: ротация пина без простоя (старый и новый одновременно).
     pub pin_sha256: Vec<SpkiPin>,
+    /// PEM-набор корней частного CA. Требует `verify_platform_roots: false`,
+    /// иначе платформенный верификатор их не увидит. Пиннинг остаётся обязательным.
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
 }
 
 /// base64url (без паддинга) от SHA-256 по DER SubjectPublicKeyInfo.
@@ -333,7 +338,7 @@ pub struct LogConfig {
 // Default: level = "warn", file = None — конфиг без секции `log` валиден.
 ```
 
-`server_url` обязан иметь схему `https`; `http://` отвергается на этапе загрузки. `verify_platform_roots: false` означает «использовать только встроенный набор корней `webpki-roots`», а не «не проверять цепочку»: отключить проверку сертификата через конфиг нельзя (см. `hcl-vault-client`).
+`server_url` обязан иметь схему `https`; `http://` отвергается на этапе загрузки. `verify_platform_roots: false` означает «использовать только встроенный набор корней `webpki-roots`», а не «не проверять цепочку»: отключить проверку сертификата через конфиг нельзя (см. `hcl-vault-client`). `ca_file` добавляет PEM-корни частного CA к встроенному набору и допустим только вместе с `verify_platform_roots: false`; пин SPKI всё равно проверяется после валидации цепочки.
 
 ## Переменные окружения
 
