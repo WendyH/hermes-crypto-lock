@@ -1,0 +1,39 @@
+[Unit]
+Description=Hermes Crypto Lock lease broker
+Documentation=https://github.com/WendyH/hermes-crypto-lock
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The broker and Hermes Agent must run under the same account: the Unix socket
+# is 0600 and is reachable only by its owner.
+User=@USER@
+Group=@USER@
+Environment=HCL_CLIENT_CONFIG=@CONFIG@
+ExecStart=@BIN@ --broker --config @CONFIG@
+Restart=on-failure
+RestartSec=15s
+
+# The broker holds the lease in RAM only. It writes exactly one thing: its
+# socket in the runtime directory (0700, recreated on every boot).
+RuntimeDirectory=@RUNTIME@
+RuntimeDirectoryMode=0700
+UMask=0077
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+ReadOnlyPaths=@CONFIG_DIR@
+
+[Install]
+WantedBy=multi-user.target

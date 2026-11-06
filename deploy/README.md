@@ -1,5 +1,9 @@
 # Эксплуатация Hermes Crypto Lock
 
+> Установка с нуля — в [`INSTALL.md`](INSTALL.md). Этот файл — runbook
+> для уже работающего стенда: ротация, отзыв, диагностика.
+
+
 Короткий runbook для первого стенда. Полные правила — в `specs/configuration.md` и
 `crates/vault-server/SPEC.md`.
 

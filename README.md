@@ -4,6 +4,24 @@
 
 **Статус:** десять спеков `active`, Rust-воркспейс и Hermes-интеграция (lease-broker + Python-плагин) реализованы и покрыты тестами.
 
+## Установка
+
+Готовые бинарники, установщики и `SHA256SUMS` — в [Releases](https://github.com/WendyH/hermes-crypto-lock/releases).
+
+```bash
+# сервер, Linux (root, systemd)
+curl -fsSLO https://github.com/WendyH/hermes-crypto-lock/releases/download/v1.0.0/install-server.sh
+sudo bash install-server.sh --version 1.0.0
+
+# клиент, Linux
+curl -fsSLO https://github.com/WendyH/hermes-crypto-lock/releases/download/v1.0.0/install-client.sh
+sudo bash install-client.sh --version 1.0.0 --broker --user hermes
+```
+
+Windows-клиент: `install-client.ps1 -Version 1.0.0` из PowerShell администратора.
+Пошаговая инструкция, настройка TLS/пина, vault, broker и удаление —
+[`deploy/INSTALL.md`](deploy/INSTALL.md).
+
 ## Реализация
 
 | Крейт | Что внутри |

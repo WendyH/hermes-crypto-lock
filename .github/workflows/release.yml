@@ -1,0 +1,136 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: linux x86_64
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Build release binaries
+        run: cargo build --release -p vault-server -p vault-client
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          root="dist/hermes-crypto-lock-${version}"
+          mkdir -p "$root/bin" "$root/deploy/systemd" "$root/deploy/windows" "$root/integrations/hermes"
+          cp target/release/hcl-server target/release/vault-client "$root/bin/"
+          cp deploy/install-server.sh deploy/install-client.sh deploy/install-client.ps1 \
+             deploy/server.example.yaml deploy/vault.example.yaml deploy/README.md "$root/deploy/"
+          cp deploy/systemd/*.in "$root/deploy/systemd/"
+          cp deploy/windows/install-broker-service.ps1 "$root/deploy/windows/"
+          cp README.md "$root/"
+          cp integrations/hermes/secrets_hcl.py integrations/hermes/README.md "$root/integrations/hermes/"
+          tar -C dist -czf "dist/hermes-crypto-lock-${version}-x86_64-unknown-linux-gnu.tar.gz" \
+            "hermes-crypto-lock-${version}"
+          cd dist
+          sha256sum "hermes-crypto-lock-${version}-x86_64-unknown-linux-gnu.tar.gz" \
+            > "hermes-crypto-lock-${version}-x86_64-unknown-linux-gnu.tar.gz.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: windows x86_64
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p vault-server -p vault-client
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:GITHUB_REF_NAME -replace '^v',''
+          $root = "dist\hermes-crypto-lock-$version"
+          New-Item -ItemType Directory -Force -Path "$root\bin","$root\deploy\windows","$root\integrations\hermes" | Out-Null
+          Copy-Item target\release\vault-client.exe,target\release\hcl-server.exe "$root\bin\"
+          Copy-Item deploy\install-client.ps1,deploy\vault.example.yaml,deploy\README.md "$root\deploy\"
+          Copy-Item deploy\windows\install-broker-service.ps1 "$root\deploy\windows\"
+          Copy-Item README.md "$root\"
+          Copy-Item integrations\hermes\secrets_hcl.py,integrations\hermes\README.md "$root\integrations\hermes\"
+          $zip = "dist\hermes-crypto-lock-$version-x86_64-pc-windows-msvc.zip"
+          Compress-Archive -Path $root -DestinationPath $zip -Force
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          "$hash  $(Split-Path $zip -Leaf)" | Set-Content -Encoding ascii "$zip.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    name: publish GitHub release
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Assemble release directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          cp deploy/install-server.sh deploy/install-client.sh deploy/install-client.ps1 dist/
+          cd dist
+          sha256sum hermes-crypto-lock-*.tar.gz hermes-crypto-lock-*.zip \
+            install-server.sh install-client.sh install-client.ps1 > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag \
+            --title "Hermes Crypto Lock ${version}" \
+            --generate-notes
