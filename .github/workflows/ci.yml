@@ -53,7 +53,7 @@ jobs:
 
       # AC-36: the release binary must run on a clean Windows host without an
       # OpenSSL installation and must not import libssl/libcrypto.
-      - name: Windows binary: no OpenSSL imports, runs on Windows (AC-36)
+      - name: Windows binary - no OpenSSL imports, runs on Windows (AC-36)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
