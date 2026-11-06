@@ -8,17 +8,33 @@
 
 Готовые бинарники, установщики и `SHA256SUMS` — в [Releases](https://github.com/WendyH/hermes-crypto-lock/releases).
 
-```bash
-# сервер, Linux (root, systemd)
-curl -fsSLO https://github.com/WendyH/hermes-crypto-lock/releases/download/v1.0.0/install-server.sh
-sudo bash install-server.sh --version 1.0.0
+Репозиторий приватный, поэтому установщику нужен токен с правом `Contents: read`.
+Один раз на хосте:
 
-# клиент, Linux
-curl -fsSLO https://github.com/WendyH/hermes-crypto-lock/releases/download/v1.0.0/install-client.sh
-sudo bash install-client.sh --version 1.0.0 --broker --user hermes
+```bash
+export HCL_GITHUB_TOKEN=github_pat_...          # или ghp_...
+gh release download v1.0.0 -R WendyH/hermes-crypto-lock \
+  -p install-server.sh -p install-client.sh -p SHA256SUMS
 ```
 
-Windows-клиент: `install-client.ps1 -Version 1.0.0` из PowerShell администратора.
+```bash
+# сервер, Linux (root, systemd)
+sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.0
+
+# клиент, Linux
+sudo --preserve-env=HCL_GITHUB_TOKEN bash install-client.sh --version 1.0.0 --broker --user hermes
+```
+
+Windows-клиент (PowerShell администратора):
+
+```powershell
+$env:HCL_GITHUB_TOKEN = "github_pat_..."
+gh release download v1.0.0 -R WendyH/hermes-crypto-lock -p install-client.ps1
+.\install-client.ps1 -Version 1.0.0
+```
+
+Без `gh` скачайте assets из веб-интерфейса Releases под своей учётной записью.
+Если репозиторий станет публичным, те же команды работают без токена.
 Пошаговая инструкция, настройка TLS/пина, vault, broker и удаление —
 [`deploy/INSTALL.md`](deploy/INSTALL.md).
 

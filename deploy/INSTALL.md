@@ -27,16 +27,37 @@ Linux; бинарник Windows статический — OpenSSL и Visual C++
 - Telegram-бот (@BotFather) и `chat_id` владельца — для одобрения запросов.
 - TLS-сертификат на имя из `public_base_url` (Let's Encrypt или приватный CA).
 
+## Доступ к релизу
+
+Репозиторий приватный. Установщики умеют скачивать assets через GitHub API,
+если задан токен с правом `Contents: read`:
+
+```bash
+export HCL_GITHUB_TOKEN=github_pat_...   # fine-grained token, Contents: read
+```
+
+Скачать сами установщики удобнее через `gh` (или из веб-интерфейса Releases):
+
+```bash
+gh release download v1.0.0 -R WendyH/hermes-crypto-lock \
+  -p install-server.sh -p install-client.sh -p install-client.ps1 -p SHA256SUMS
+```
+
+Без `gh` откройте <https://github.com/WendyH/hermes-crypto-lock/releases> под
+своей учётной записью и скачайте нужные файлы. Если репозиторий станет
+публичным, прямые `curl`-ссылки заработают без токена.
+
 ## Сервер
 
 ### Быстрая установка
 
 ```bash
-curl -fsSLO https://github.com/WendyH/hermes-crypto-lock/releases/download/v1.0.0/install-server.sh
-curl -fsSLO https://github.com/WendyH/hermes-crypto-lock/releases/download/v1.0.0/SHA256SUMS
+export HCL_GITHUB_TOKEN=github_pat_...
+gh release download v1.0.0 -R WendyH/hermes-crypto-lock \
+  -p install-server.sh -p SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 
-sudo bash install-server.sh --version 1.0.0
+sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.0
 ```
 
 Скрипт идемпотентен:
@@ -141,8 +162,8 @@ curl -s https://vault.example.com:8443/api/v1/health
 ### Обновление
 
 ```bash
-curl -fsSLO https://github.com/WendyH/hermes-crypto-lock/releases/download/v1.0.0/install-server.sh
-sudo bash install-server.sh --version 1.0.0
+gh release download v1.0.0 -R WendyH/hermes-crypto-lock -p install-server.sh
+sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.0
 sudo systemctl restart hcl-server
 ```
 
@@ -165,8 +186,9 @@ sudo userdel hermes-crypto-lock 2>/dev/null || true
 ## Клиент Linux
 
 ```bash
-curl -fsSLO https://github.com/WendyH/hermes-crypto-lock/releases/download/v1.0.0/install-client.sh
-sudo bash install-client.sh --version 1.0.0
+export HCL_GITHUB_TOKEN=github_pat_...
+gh release download v1.0.0 -R WendyH/hermes-crypto-lock -p install-client.sh
+sudo --preserve-env=HCL_GITHUB_TOKEN bash install-client.sh --version 1.0.0
 ```
 
 Скрипт ставит `vault-client` в `/usr/local/bin` и создаёт
@@ -211,11 +233,13 @@ vault-client --secrets --config /etc/hermes-crypto-lock/vault.yaml
 Запустите PowerShell **от администратора**:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing `
-  -Uri https://github.com/WendyH/hermes-crypto-lock/releases/download/v1.0.0/install-client.ps1 `
-  -OutFile install-client.ps1
+$env:HCL_GITHUB_TOKEN = "github_pat_..."
+gh release download v1.0.0 -R WendyH/hermes-crypto-lock -p install-client.ps1
 .\install-client.ps1 -Version 1.0.0
 ```
+
+Если `gh` нет — скачайте `install-client.ps1` из Releases в браузере; токен всё
+равно нужен, чтобы установщик забрал zip и `SHA256SUMS`.
 
 Скрипт:
 

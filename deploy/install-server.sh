@@ -35,8 +35,10 @@ Usage: install-server.sh [options]
   -h, --help            show this help
 
 Environment:
-  HCL_REPO      GitHub repository (default: WendyH/hermes-crypto-lock)
-  HCL_VERSION   release version (same as --version)
+  HCL_REPO          GitHub repository (default: WendyH/hermes-crypto-lock)
+  HCL_VERSION       release version (same as --version)
+  HCL_GITHUB_TOKEN  token with Contents: read (or GITHUB_TOKEN / GH_TOKEN),
+                    required while the repository is private
 EOF
 }
 
@@ -80,12 +82,26 @@ if [ -n "$BINARY_DIR" ]; then
 else
   if command -v curl >/dev/null 2>&1; then
     fetch() { curl -fsSL --retry 3 -o "$2" "$1"; }
+    api_get() { curl -fsSL --retry 3 -H "Authorization: Bearer $TOKEN" "$1"; }
+    api_download() {
+      curl -fsSL --retry 3 -H "Authorization: Bearer $TOKEN" \
+        -H "Accept: application/octet-stream" -o "$2" "$1"
+    }
   elif command -v wget >/dev/null 2>&1; then
     fetch() { wget -q -O "$2" "$1"; }
+    api_get() { wget -q --header="Authorization: Bearer $TOKEN" -O - "$1"; }
+    api_download() {
+      wget -q --header="Authorization: Bearer $TOKEN" \
+        --header="Accept: application/octet-stream" -O "$2" "$1"
+    }
   else
     die "curl or wget is required to download the release"
   fi
 fi
+
+# The repository is private by default: authenticated downloads go through the
+# GitHub API. A token needs only "Contents: read" on this repository.
+TOKEN="${HCL_GITHUB_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -94,8 +110,32 @@ if [ -z "$BINARY_DIR" ]; then
   ASSET="hermes-crypto-lock-${VERSION}-${ARCH}.tar.gz"
   BASE="https://github.com/${REPO}/releases/download/v${VERSION}"
   log "downloading ${ASSET}"
-  fetch "${BASE}/${ASSET}" "$TMP/$ASSET"
-  fetch "${BASE}/SHA256SUMS" "$TMP/SHA256SUMS"
+  if [ -n "$TOKEN" ]; then
+    RELEASE_JSON="$(api_get "https://api.github.com/repos/${REPO}/releases/tags/v${VERSION}")" || \
+      die "cannot read release v${VERSION}; check HCL_GITHUB_TOKEN and HCL_REPO"
+    asset_id() {
+      if command -v jq >/dev/null 2>&1; then
+        printf '%s' "$RELEASE_JSON" | jq -r --arg n "$1" '.assets[] | select(.name==$n) | .id' | head -n1
+      elif command -v python3 >/dev/null 2>&1; then
+        printf '%s' "$RELEASE_JSON" | python3 -c \
+          'import json,sys; d=json.load(sys.stdin); print(next(a["id"] for a in d["assets"] if a["name"]==sys.argv[1]))' "$1"
+      else
+        # The API prints "id" before "name" for each asset; nested uploader ids
+        # come after it, so the last id before the matching name is the asset.
+        printf '%s' "$RELEASE_JSON" | awk -v name="$1" '
+          /"id":/ { line=$0; gsub(/[^0-9]/, "", line); if (line != "") id=line }
+          index($0, "\"name\": \"" name "\"") { print id; exit }
+        '
+      fi
+    }
+    id="$(asset_id "$ASSET")" || die "release v${VERSION} has no asset ${ASSET}"
+    api_download "https://api.github.com/repos/${REPO}/releases/assets/${id}" "$TMP/$ASSET"
+    id="$(asset_id "SHA256SUMS")" || die "release v${VERSION} has no SHA256SUMS"
+    api_download "https://api.github.com/repos/${REPO}/releases/assets/${id}" "$TMP/SHA256SUMS"
+  else
+    fetch "${BASE}/${ASSET}" "$TMP/$ASSET"
+    fetch "${BASE}/SHA256SUMS" "$TMP/SHA256SUMS"
+  fi
   ( cd "$TMP" && grep " ${ASSET}\$" SHA256SUMS | sha256sum -c - ) || die "checksum verification failed"
   tar -xzf "$TMP/$ASSET" -C "$TMP"
   SRC="$(find "$TMP" -maxdepth 1 -type d -name 'hermes-crypto-lock-*' | head -n1)"
@@ -214,13 +254,9 @@ Next steps:
        public_base_url, tls.cert_path/key_path, telegram_shared_bot_token,
        clients[].auth_token_hash, vault_file_path, approver_ids, chat_id.
   2. Issue a client token (prints the token once, the blake3 hash on stderr):
-       sudo runuser -u $SERVICE_USER -- $PREFIX/bin/hcl-server \\
-         --config $CONFIG_DIR/server.yaml token new --client <client_id>
+       sudo runuser -u $SERVICE_USER -- $PREFIX/bin/hcl-server --config $CONFIG_DIR/server.yaml token new --client <client_id>
   3. Create the vault from JSON on stdin:
-       printf '%s' '{"direct_secrets":{},"proxy_secrets":{"OPENAI_API_KEY":"sk-..."}}' | \
-       sudo runuser -u $SERVICE_USER -- bash -c 'set -a; . $CONFIG_DIR/server.env; set +a; \
-         $PREFIX/bin/hcl-server --config $CONFIG_DIR/server.yaml \
-           vault create --client <client_id> --stdin'
+       printf '%s' '{"direct_secrets":{},"proxy_secrets":{"OPENAI_API_KEY":"sk-..."}}' | sudo runuser -u $SERVICE_USER -- bash -c 'set -a; . $CONFIG_DIR/server.env; set +a; $PREFIX/bin/hcl-server --config $CONFIG_DIR/server.yaml vault create --client <client_id> --stdin'
   4. Validate and start:
        systemctl start hcl-server
        journalctl -u hcl-server -f

@@ -39,12 +39,30 @@ New-Item -ItemType Directory -Path $work -Force | Out-Null
 try {
     $zip = if ($SourceZip) { (Resolve-Path -LiteralPath $SourceZip).Path } else {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $token = if ($env:HCL_GITHUB_TOKEN) { $env:HCL_GITHUB_TOKEN } elseif ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { $env:GH_TOKEN }
         $base = "https://github.com/$Repo/releases/download/v$Version"
         $zipPath = Join-Path $work $asset
         $sumsPath = Join-Path $work "SHA256SUMS"
         Write-Step "downloading $asset"
-        Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile $zipPath
-        Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sumsPath
+        if ($token) {
+            # Private repository: resolve asset ids through the API.
+            $api = "https://api.github.com/repos/$Repo/releases/tags/v$Version"
+            $release = Invoke-RestMethod -Uri $api -Headers @{ Authorization = "Bearer $token" }
+            $download = {
+                param($name, $target)
+                $info = $release.assets | Where-Object { $_.name -eq $name } | Select-Object -First 1
+                if (-not $info) { throw "release v$Version has no asset $name" }
+                Invoke-WebRequest -UseBasicParsing `
+                    -Uri "https://api.github.com/repos/$Repo/releases/assets/$($info.id)" `
+                    -Headers @{ Authorization = "Bearer $token"; Accept = "application/octet-stream" } `
+                    -OutFile $target
+            }
+            & $download $asset $zipPath
+            & $download "SHA256SUMS" $sumsPath
+        } else {
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile $zipPath
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sumsPath
+        }
 
         $line = Select-String -LiteralPath $sumsPath -Pattern (" " + [regex]::Escape($asset) + "$") |
             Select-Object -First 1
