@@ -46,7 +46,10 @@ jobs:
       - name: No OpenSSL in the dependency graph
         shell: bash
         run: |
-          if cargo tree --workspace --all-features | grep -i openssl; then
+          # `openssl-probe` (pulled in by rustls-platform-verifier) only looks
+          # for certificate paths; it does not link libssl. Match package names,
+          # not substrings.
+          if cargo tree --workspace --all-features | grep -E '(^|[^a-z-])openssl(-sys)? v[0-9]'; then
             echo "::error::OpenSSL must not be in the dependency graph (AC-36)"
             exit 1
           fi
