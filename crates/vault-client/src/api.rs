@@ -80,6 +80,20 @@ pub struct ApiClient {
     client_id: hcl_core::ids::ClientId,
 }
 
+/// Renders the whole `source` chain: reqwest hides rustls and pinning errors
+/// behind one line otherwise, which makes a TLS failure impossible to diagnose
+/// from the client log.
+fn network_error(err: reqwest::Error) -> ClientError {
+    let mut message = err.to_string();
+    let mut source = std::error::Error::source(&err);
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    ClientError::Network(message)
+}
+
 impl ApiClient {
     pub fn new(config: &ClientConfig, tls: rustls::ClientConfig) -> Result<Self, ClientError> {
         let http = reqwest::Client::builder()
@@ -147,7 +161,7 @@ impl ApiClient {
             if err.is_timeout() {
                 ClientError::Timeout(err.to_string())
             } else {
-                ClientError::Network(err.to_string())
+                network_error(err)
             }
         })?;
         let response = self.check(response).await?;
@@ -160,10 +174,7 @@ impl ApiClient {
             .post(self.endpoint(&format!("api/v1/session/{session_id}/ack")))
             .bearer_auth(self.auth.expose_secret())
             .timeout(Duration::from_secs(2));
-        let response = request
-            .send()
-            .await
-            .map_err(|err| ClientError::Network(err.to_string()))?;
+        let response = request.send().await.map_err(network_error)?;
         if response.status().is_success() || response.status() == StatusCode::GONE {
             return Ok(());
         }
@@ -176,10 +187,7 @@ impl ApiClient {
             .delete(self.endpoint(&format!("api/v1/session/{session_id}")))
             .bearer_auth(self.auth.expose_secret())
             .timeout(Duration::from_secs(2));
-        let response = request
-            .send()
-            .await
-            .map_err(|err| ClientError::Network(err.to_string()))?;
+        let response = request.send().await.map_err(network_error)?;
         if response.status().is_success() || response.status() == StatusCode::GONE {
             return Ok(());
         }
@@ -200,7 +208,7 @@ impl ApiClient {
                     if err.is_timeout() {
                         ClientError::Timeout(err.to_string())
                     } else {
-                        ClientError::Network(err.to_string())
+                        network_error(err)
                     }
                 })
             }
@@ -268,10 +276,7 @@ impl ApiClient {
 }
 
 async fn parse_json<T: DeserializeOwned>(response: Response) -> Result<T, ClientError> {
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| ClientError::Network(err.to_string()))?;
+    let bytes = response.bytes().await.map_err(network_error)?;
     if bytes.len() > BODY_LIMIT {
         return Err(ClientError::Internal("response body is too large".into()));
     }

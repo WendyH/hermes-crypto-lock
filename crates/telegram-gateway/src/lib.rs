@@ -364,9 +364,16 @@ fn spawn_bot(gateway: Arc<TelegramGateway>, bot: Bot) -> Result<Arc<BotRunner>, 
             .build();
     let handle = tokio::spawn(async move {
         let error_handler = LoggingErrorHandler::with_custom_text("telegram polling listener");
-        dispatcher
-            .dispatch_with_listener(listener, error_handler)
-            .await;
+        // `dispatch_with_listener` panics when the initial `getMe` fails, and
+        // the release profile is `panic = "abort"`: one bad or unreachable
+        // token would kill the whole server. Log and keep serving instead;
+        // approvals fail with `503 approval_channel_unavailable` until fixed.
+        if let Err(err) = dispatcher
+            .try_dispatch_with_listener(listener, error_handler)
+            .await
+        {
+            warn!(error = %err, "telegram polling stopped");
+        }
     });
     Ok(Arc::new(BotRunner { stop, handle }))
 }
