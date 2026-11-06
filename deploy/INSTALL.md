@@ -103,7 +103,8 @@ openssl x509 -in /etc/hermes-crypto-lock/tls/cert.pem -noout -pubkey \
 Хеш вставьте в `clients[].auth_token_hash`, токен — в клиентский `vault.yaml`.
 
 ```bash
-sudo /opt/hermes-crypto-lock/bin/hcl-server \
+sudo runuser -u hermes-crypto-lock -- \
+  /opt/hermes-crypto-lock/bin/hcl-server \
   --config /etc/hermes-crypto-lock/server.yaml \
   token new --client hermes-win-prod-01
 ```
@@ -112,18 +113,23 @@ Vault создаётся только из JSON на `stdin` (файл с отк
 
 ```bash
 printf '%s' '{"direct_secrets":{"LOCAL_DB_PASS":"..."},"proxy_secrets":{"OPENAI_API_KEY":"sk-..."}}' \
-  | sudo bash -c '
+  | sudo runuser -u hermes-crypto-lock -- bash -c '
       set -a; . /etc/hermes-crypto-lock/server.env; set +a
       /opt/hermes-crypto-lock/bin/hcl-server \
         --config /etc/hermes-crypto-lock/server.yaml \
         vault create --client hermes-win-prod-01 --stdin'
 ```
 
+Vault-файлы создаются с правами `0600` от имени сервиса — сервер сможет их
+прочитать, а другие пользователи хоста нет.
+
 Проверка и запуск:
 
 ```bash
-sudo /opt/hermes-crypto-lock/bin/hcl-server \
-  --config /etc/hermes-crypto-lock/server.yaml check
+sudo runuser -u hermes-crypto-lock -- bash -c '
+  set -a; . /etc/hermes-crypto-lock/server.env; set +a
+  /opt/hermes-crypto-lock/bin/hcl-server \
+    --config /etc/hermes-crypto-lock/server.yaml check'
 sudo systemctl restart hcl-server
 sudo systemctl status hcl-server
 curl -s https://vault.example.com:8443/api/v1/health
@@ -172,6 +178,10 @@ sudo bash install-client.sh --version 1.0.0
   `verify_platform_roots: false`;
 - `broker.socket` — `/run/hermes-crypto-lock/broker.sock`.
 
+При установке от root файл получает права `0640 root:<пользователь>` (по
+умолчанию `$SUDO_USER`), чтобы broker и Hermes Agent могли его читать, а
+остальные пользователи — нет.
+
 Проверка одноразовой выдачи (в Telegram придёт запрос):
 
 ```bash
@@ -212,7 +222,9 @@ Invoke-WebRequest -UseBasicParsing `
 - скачивает zip релиза и сверяет SHA-256 с `SHA256SUMS`;
 - ставит `vault-client.exe` в `C:\Program Files\HermesCryptoLock`;
 - создаёт `C:\ProgramData\hermes\vault.yaml` (не перезаписывая существующий);
-- ограничивает ACL конфига и бинарника;
+- ограничивает ACL конфига и бинарника (чтение — Administrators, SYSTEM и
+  учётная запись, запустившая установщик; если Hermes работает под отдельной
+  учёткой, добавьте её в ACL через `icacls`);
 - добавляет каталог в машинный `PATH`;
 - с `-RegisterBroker` регистрирует задачу планировщика `HCL-LeaseBroker` на
   старт системы под текущей учёткой.

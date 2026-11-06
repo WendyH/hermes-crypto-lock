@@ -112,6 +112,14 @@ else
   log "keeping existing $CONFIG_DIR/vault.yaml"
 fi
 
+if [ "$(id -u)" -eq 0 ] && id -u "$SERVICE_USER" >/dev/null 2>&1; then
+  # Hermes Agent and the broker run as $SERVICE_USER; only that account (and
+  # root) may read the auth token.
+  chown root:"$SERVICE_USER" "$CONFIG_DIR" "$CONFIG_DIR/vault.yaml"
+  chmod 0750 "$CONFIG_DIR"
+  chmod 0640 "$CONFIG_DIR/vault.yaml"
+fi
+
 if [ "$BROKER" -eq 1 ]; then
   [ "$(id -u)" -eq 0 ] || die "--broker requires root (it installs a systemd unit)"
   unit_src=""

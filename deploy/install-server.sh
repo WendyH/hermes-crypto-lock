@@ -146,6 +146,13 @@ else
   log "keeping existing $CONFIG_DIR/server.yaml"
 fi
 
+if [ "$NO_SERVICE" -eq 0 ] && [ -f "$CONFIG_DIR/server.yaml" ]; then
+  # The service account must read the config (and the TLS files copied later),
+  # but only root may write it.
+  chown root:"$SERVICE_USER" "$CONFIG_DIR/server.yaml"
+  chmod 0640 "$CONFIG_DIR/server.yaml"
+fi
+
 if [ ! -f "$CONFIG_DIR/server.env" ]; then
   umask 077
   key="$(openssl rand -base64 32 2>/dev/null || head -c 32 /dev/urandom | base64 | tr -d '\n')"
@@ -157,7 +164,12 @@ if [ ! -f "$CONFIG_DIR/server.env" ]; then
 else
   log "keeping existing $CONFIG_DIR/server.env"
 fi
-chmod 0600 "$CONFIG_DIR/server.env"
+if [ "$NO_SERVICE" -eq 0 ]; then
+  chown root:"$SERVICE_USER" "$CONFIG_DIR/server.env"
+  chmod 0640 "$CONFIG_DIR/server.env"
+else
+  chmod 0600 "$CONFIG_DIR/server.env"
+fi
 
 if [ "$NO_SERVICE" -eq 0 ]; then
   unit_src=""
@@ -179,11 +191,18 @@ fi
 
 if [ "$START" -eq 1 ]; then
   log "checking the configuration"
-  # shellcheck disable=SC1090
-  set -a; . "$CONFIG_DIR/server.env"; set +a
-  "$PREFIX/bin/hcl-server" --config "$CONFIG_DIR/server.yaml" check
-  systemctl restart hcl-server.service
-  systemctl --no-pager --lines=5 status hcl-server.service || true
+  if [ "$NO_SERVICE" -eq 0 ]; then
+    # Run as the service account: it owns the vaults and can read server.yaml.
+    runuser -u "$SERVICE_USER" -- bash -c \
+      'set -a; . "$1"; set +a; exec "$2" --config "$3" check' _ \
+      "$CONFIG_DIR/server.env" "$PREFIX/bin/hcl-server" "$CONFIG_DIR/server.yaml"
+    systemctl restart hcl-server.service
+    systemctl --no-pager --lines=5 status hcl-server.service || true
+  else
+    # shellcheck disable=SC1090
+    set -a; . "$CONFIG_DIR/server.env"; set +a
+    "$PREFIX/bin/hcl-server" --config "$CONFIG_DIR/server.yaml" check
+  fi
 fi
 
 cat <<EOF
@@ -195,11 +214,11 @@ Next steps:
        public_base_url, tls.cert_path/key_path, telegram_shared_bot_token,
        clients[].auth_token_hash, vault_file_path, approver_ids, chat_id.
   2. Issue a client token (prints the token once, the blake3 hash on stderr):
-       $PREFIX/bin/hcl-server --config $CONFIG_DIR/server.yaml \\
-         token new --client <client_id>
+       sudo runuser -u $SERVICE_USER -- $PREFIX/bin/hcl-server \\
+         --config $CONFIG_DIR/server.yaml token new --client <client_id>
   3. Create the vault from JSON on stdin:
        printf '%s' '{"direct_secrets":{},"proxy_secrets":{"OPENAI_API_KEY":"sk-..."}}' | \
-       sudo bash -c 'set -a; . $CONFIG_DIR/server.env; set +a; \
+       sudo runuser -u $SERVICE_USER -- bash -c 'set -a; . $CONFIG_DIR/server.env; set +a; \
          $PREFIX/bin/hcl-server --config $CONFIG_DIR/server.yaml \
            vault create --client <client_id> --stdin'
   4. Validate and start:
