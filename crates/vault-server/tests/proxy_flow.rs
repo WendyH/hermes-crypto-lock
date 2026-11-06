@@ -300,24 +300,32 @@ async fn revoked_lease_resets_an_open_stream() {
     );
 
     let revoke_lease = lease.clone();
+    let (revoked_tx, revoked_rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(250)).await;
         revoke_lease.revoke();
+        let _ = revoked_tx.send(std::time::Instant::now());
     });
 
     let mut body = response.into_body();
     let mut received = Vec::new();
-    loop {
+    let closed_at = loop {
         match tokio::time::timeout(Duration::from_secs(3), body.frame()).await {
             Ok(Some(Ok(frame))) => {
                 if let Some(data) = frame.data_ref() {
                     received.extend_from_slice(data);
                 }
             }
-            Ok(Some(Err(_)) | None) => break,
+            Ok(Some(Err(_)) | None) => break std::time::Instant::now(),
             Err(_) => panic!("stream did not close after revocation"),
         }
-    }
+    };
+    let revoked_at = revoked_rx.await.unwrap();
+    let visible = closed_at.duration_since(revoked_at);
+    assert!(
+        visible < Duration::from_secs(1),
+        "revocation must close the stream within one second, took {visible:?}"
+    );
     let text = String::from_utf8_lossy(&received).to_string();
     assert!(
         text.contains("data: 0"),

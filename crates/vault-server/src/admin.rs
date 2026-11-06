@@ -557,7 +557,10 @@ fn cmd_check(explicit_config: Option<PathBuf>) -> Result<(), AdminError> {
 
 fn report(err: &AdminError) -> i32 {
     match err {
-        AdminError::Config(_) | AdminError::Input(_) => EXIT_CONFIG,
+        AdminError::Config(_) | AdminError::Input(_) => {
+            eprintln!("{err}");
+            EXIT_CONFIG
+        }
         AdminError::VaultBusy(_) => {
             eprintln!("vault_busy: another process holds the vault lock");
             EXIT_FAILURE

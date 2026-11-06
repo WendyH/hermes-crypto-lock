@@ -1,8 +1,9 @@
 //! End-to-end API flow on a real `axum` router: init, approve, status, ack.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use approval::{ApprovalChannel, DecisionSink, FakeChannel};
@@ -15,18 +16,19 @@ use hcl_config::{
     UpstreamRoute,
 };
 use hcl_core::crypto::{build_session_aad, decrypt_envelope, derive_session_key};
-use hcl_core::ids::ClientId;
+use hcl_core::ids::{ApprovalRef, ClientId};
 use hcl_core::payload::SessionPayload;
 use hcl_core::token::{generate_auth_token, hash_auth_token, hash_lease_token, TokenHash};
 use hcl_core::vault::{fresh_nonce, fresh_salt, seal_vault, write_atomic};
 use hcl_core::wire::{SessionInitResponse, SessionStatusResponse};
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use tempfile::TempDir;
 use tower::ServiceExt;
 use url::Url;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use vault_server::api;
+use vault_server::lease::LeaseRecord;
 use vault_server::state::{build_upstream_client, AppState};
 
 const PEER: SocketAddr = SocketAddr::new(
@@ -42,6 +44,7 @@ struct Fixture {
     router: Router,
     token: String,
     client_id: ClientId,
+    vault_path: PathBuf,
 }
 
 fn fixture() -> Fixture {
@@ -104,7 +107,7 @@ fn fixture() -> Fixture {
             key_path: PathBuf::from("key.pem"),
             min_protocol: TlsVersion::Tls13,
         },
-        telegram_shared_bot_token: None,
+        telegram_shared_bot_token: Some(SecretString::from("123:shared".to_string())),
         limits: LimitsConfig::default(),
         clients: vec![profile],
     };
@@ -125,6 +128,7 @@ fn fixture() -> Fixture {
         channel,
         token,
         client_id,
+        vault_path: dir.path().join("vault.hcl"),
         _dir: dir,
     }
 }
@@ -184,6 +188,22 @@ async fn create_pending(fixture: &Fixture) -> (String, SessionInitResponse, Stat
     assert_eq!(status, StatusCode::ACCEPTED, "init response: {body}");
     let init: SessionInitResponse = serde_json::from_value(body).unwrap();
     (init.session_id.encode(), init, sk_c)
+}
+
+fn open_payload(
+    fixture: &Fixture,
+    sk_c: &StaticSecret,
+    init: &SessionInitResponse,
+    envelope: &hcl_core::wire::EncryptedEnvelope,
+) -> SessionPayload {
+    let pk_s = hcl_core::base64url::decode_array::<32>(&init.server_public_key).unwrap();
+    let salt = hcl_core::base64url::decode_array::<32>(&init.kdf.salt).unwrap();
+    let pk_c = PublicKey::from(sk_c).to_bytes();
+    let shared = sk_c.diffie_hellman(&PublicKey::from(pk_s));
+    let kek = derive_session_key(shared.as_bytes(), &salt, &fixture.client_id).unwrap();
+    let aad = build_session_aad(&fixture.client_id, &init.session_id, &pk_c, &pk_s, &salt);
+    let plaintext = decrypt_envelope(&kek, envelope, &aad).unwrap();
+    serde_json::from_slice(&plaintext).unwrap()
 }
 
 #[tokio::test]
@@ -254,6 +274,210 @@ async fn full_flow_issues_and_consumes_the_envelope() {
     assert_eq!(status, StatusCode::GONE);
     assert_eq!(body["error"]["code"], "session_closed");
     assert_eq!(fixture.state.sessions.pending_count(&fixture.client_id), 0);
+}
+
+#[tokio::test]
+async fn repeat_status_returns_the_same_envelope_before_ack() {
+    let fixture = fixture();
+    let (session_id, _init, _sk_c) = create_pending(&fixture).await;
+    let request = fixture.channel.requests().pop().unwrap();
+    fixture
+        .state
+        .approve(request.approval_ref, 42)
+        .await
+        .unwrap();
+
+    let (first_status, first) = call(&fixture, status_request(&fixture, &session_id)).await;
+    let (second_status, second) = call(&fixture, status_request(&fixture, &session_id)).await;
+    assert_eq!(first_status, StatusCode::OK);
+    assert_eq!(second_status, StatusCode::OK);
+    assert_eq!(first["state"], "approved");
+    assert_eq!(
+        first["payload"], second["payload"],
+        "a repeated status must reuse the cached envelope"
+    );
+
+    let ack = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/session/{session_id}/ack"))
+        .header(header::AUTHORIZATION, format!("Bearer {}", fixture.token))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(&fixture, ack).await.0, StatusCode::NO_CONTENT);
+    let (status, body) = call(&fixture, status_request(&fixture, &session_id)).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(body["error"]["code"], "session_closed");
+}
+
+#[tokio::test]
+async fn parallel_status_is_idempotent() {
+    let fixture = fixture();
+    let (session_id, _init, _sk_c) = create_pending(&fixture).await;
+    let request = fixture.channel.requests().pop().unwrap();
+    fixture
+        .state
+        .approve(request.approval_ref, 42)
+        .await
+        .unwrap();
+
+    let (left, right) = tokio::join!(
+        call(&fixture, status_request(&fixture, &session_id)),
+        call(&fixture, status_request(&fixture, &session_id))
+    );
+    assert_eq!(left.0, StatusCode::OK);
+    assert_eq!(right.0, StatusCode::OK);
+    assert_eq!(
+        left.1["payload"], right.1["payload"],
+        "two concurrent polls must see one envelope"
+    );
+
+    let ack = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/session/{session_id}/ack"))
+        .header(header::AUTHORIZATION, format!("Bearer {}", fixture.token))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(&fixture, ack).await.0, StatusCode::NO_CONTENT);
+    let (status, _) = call(&fixture, status_request(&fixture, &session_id)).await;
+    assert_eq!(status, StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn reload_disables_profile_and_revokes_leases() {
+    let fixture = fixture();
+    let token = hcl_core::token::generate_lease_token();
+    let lease = Arc::new(LeaseRecord {
+        client_id: fixture.client_id.clone(),
+        approval_ref: ApprovalRef::generate(),
+        peer_ip: IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9)),
+        bind_to_ip: true,
+        expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+        revoked: AtomicBool::new(false),
+        proxy_secrets: BTreeMap::from([(
+            "OPENAI_API_KEY".to_string(),
+            SecretString::from("sk-openai-proxy".to_string()),
+        )]),
+        token_hash: hash_lease_token(&token),
+    });
+    fixture.state.leases.insert(lease.clone());
+
+    let mut config = (*fixture.state.config.load_full()).clone();
+    config.clients[0].enabled = false;
+    let outcome = fixture.state.reload(config).expect("reload applies");
+
+    assert_eq!(outcome.revoked_leases, 1);
+    assert!(lease.is_revoked(), "the live lease must be revoked at once");
+    let stored = fixture
+        .state
+        .leases
+        .get(&hash_lease_token(&token))
+        .expect("the revoked lease stays until its expiry sweep");
+    assert!(stored.is_revoked());
+}
+
+#[derive(Clone, Default)]
+struct CapturedLogs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl CapturedLogs {
+    fn snapshot(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap_or_default()
+    }
+}
+
+impl std::io::Write for CapturedLogs {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
+    type Writer = CapturedLogs;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[tokio::test]
+async fn logs_never_contain_secret_values() {
+    let fixture = fixture();
+    let logs = CapturedLogs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::info!("capture probe");
+
+    let (session_id, init, sk_c) = create_pending(&fixture).await;
+    let request = fixture.channel.requests().pop().unwrap();
+    fixture
+        .state
+        .approve(request.approval_ref, 42)
+        .await
+        .unwrap();
+    let (status, body) = call(&fixture, status_request(&fixture, &session_id)).await;
+    assert_eq!(status, StatusCode::OK);
+    let approved: SessionStatusResponse = serde_json::from_value(body).unwrap();
+    let envelope = match approved {
+        SessionStatusResponse::Approved { payload, .. } => payload,
+        other => panic!("unexpected state: {}", other.state_name()),
+    };
+    let payload = open_payload(&fixture, &sk_c, &init, &envelope);
+    let lease_token = payload.proxies["openai"].lease_token.clone();
+
+    let ack = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/session/{session_id}/ack"))
+        .header(header::AUTHORIZATION, format!("Bearer {}", fixture.token))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(&fixture, ack).await.0, StatusCode::NO_CONTENT);
+    drop(guard);
+
+    let text = logs.snapshot();
+    assert!(
+        text.contains("capture probe"),
+        "the capture must be active: {text}"
+    );
+    for secret in [
+        fixture.token.clone(),
+        "sk-ant-direct".to_string(),
+        "sk-openai-proxy".to_string(),
+        lease_token,
+    ] {
+        assert!(
+            !text.contains(&secret),
+            "logs must never contain `{secret}`"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pending_session_does_not_touch_the_vault() {
+    let fixture = fixture();
+    let (session_id, _init, _sk_c) = create_pending(&fixture).await;
+
+    let request = fixture.channel.requests().pop().unwrap();
+    assert_eq!(request.direct_secret_count, 1);
+    assert_eq!(request.proxy_route_count, 1);
+    // The approval request type carries identifiers and counts only — there is
+    // no field that could hold a secret value.
+    assert_eq!(request.client_id, fixture.client_id);
+
+    // Removing the container must not affect a pending session: the vault is
+    // decrypted only when the owner approves.
+    std::fs::remove_file(&fixture.vault_path).unwrap();
+    let (status, body) = call(&fixture, status_request(&fixture, &session_id)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["state"], "pending");
+    assert!(body.get("payload").is_none());
 }
 
 #[tokio::test]
