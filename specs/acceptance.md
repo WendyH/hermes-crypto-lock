@@ -35,8 +35,10 @@ tags: [acceptance, traceability, tests]
 | AC-07 | `init` возвращает `202` с `session_id`, `server_public_key`, `kdf.salt`, `expires_at`, `poll_interval_ms` | `full_flow_issues_and_consumes_the_envelope` | покрыт |
 | AC-08 | Неизвестный `client_id` и неверный токен неотличимы: одинаковый `401 invalid_credentials` | `unknown_token_is_indistinguishable_from_unknown_client` | покрыт |
 | AC-09 | Низкопорядковый `pk_c` отвергается `422 invalid_public_key` | `low_order_public_key_is_rejected` | покрыт |
-| AC-10 | Пока сессия `pending`, vault не расшифровывается; в Telegram уходят только счётчики из заголовка | `pending_session_does_not_touch_the_vault` (vault удалён — сессия всё ещё `pending`), `denial_is_visible_and_leaks_nothing` | покрыт |
+| AC-10 | Пока сессия `pending`, vault не расшифровывается; в Telegram уходят только счётчики из заголовка | `pending_session_does_not_touch_the_vault` (vault удалён — сессия всё ещё `pending`), `denial_is_visible_and_leaks_nothing`, `the_request_text_carries_counts_but_no_secret_material` | покрыт |
 | AC-11 | Отказ approver'а не создаёт payload и не выпускает лиз | `denial_is_visible_and_leaks_nothing` | покрыт |
+| AC-11a | Callback из чужого чата или чужого треда не доходит до `DecisionSink`; кнопку может нажать только профильный approver | `rejects_a_callback_from_another_chat`, `rejects_a_callback_from_another_topic_in_the_same_chat`, `accepts_a_callback_from_the_expected_chat_and_thread`, `a_threadless_profile_ignores_the_topic` | покрыт |
+| AC-11b | Недоступность канала одобрения деградирует в `503` с `Retry-After` и возвращает зарезервированный слот `pending` | `a_failing_approval_channel_degrades_to_503_and_releases_the_slot` | покрыт |
 | AC-12 | `DELETE` идемпотентен и переводит `pending` в `cancelled` | `client_cancel_is_idempotent`, `cancel_where_returns_refs_and_releases_slots` | покрыт |
 | AC-13 | Просроченная сессия переходит в `expired`, `sk_s` и payload зануляются | `sweeper_expires_and_releases_pending` | покрыт |
 | AC-14 | Повторный `status` до `ack` возвращает тот же зашифрованный конверт | `repeat_status_returns_the_same_envelope_before_ack` | покрыт |
@@ -90,7 +92,8 @@ tags: [acceptance, traceability, tests]
 | AC-37 | `vault create` не перезаписывает существующий файл и увеличивает `generation` при update | `create_never_overwrites_an_existing_vault`, `create_then_update_bumps_generation_and_keeps_secrets` | покрыт |
 | AC-38 | Параллельная запись даёт `vault_busy`, файл не повреждается | `a_locked_vault_is_reported_as_busy` | покрыт |
 | AC-39 | `vault create --stdin` не оставляет открытый JSON на диске | `vault_create_from_stdin_leaves_no_plaintext` | покрыт |
-| AC-40 | `check` возвращает `0` на валидном конфиге и `2` на битом vault | `check_exits_zero_on_a_valid_config_and_two_on_a_broken_vault` | покрыт |
+| AC-40 | `check` возвращает `0` на валидном конфиге и `2` на битом vault | `check_exits_zero_on_a_valid_config_and_two_on_a_broken_vault`; вручную: `check` на копии `deploy/server.example.yaml` → `0` с валидными vault, `2` для отсутствующего, обрезанного и зашифрованного чужим ключом контейнера | покрыт |
+| AC-40a | Vault-файл после создания и перезаписи читаем только владельцем (`0600`, POSIX) | `the_rewritten_vault_is_readable_only_by_its_owner` | покрыт |
 
 ## Интеграция с Hermes Agent
 
@@ -114,8 +117,10 @@ tags: [acceptance, traceability, tests]
 
 ## Definition of Done для релиза v1
 
-1. Ни один AC блока P0 (AC-01…AC-40) не имеет статуса `нет` или `частично`; зануление (AC-32) и отсутствие OpenSSL (AC-36) доказаны тестами и проверкой импортов релизного бинарника.
+1. Ни один AC блока P0 (AC-01…AC-40a) не имеет статуса `нет` или `частично`; зануление (AC-32) и отсутствие OpenSSL (AC-36) доказаны тестами и проверкой импортов релизного бинарника.
 2. `cargo test --workspace`, `cargo clippy -D warnings`, `cargo fmt --check` — зелёные на Windows и Linux.
 3. `scripts/validate_specs.py` — зелёный.
 4. `cargo audit` не находит уязвимостей в зависимостях.
 5. `hcl-server check` проходит на эталонном конфиге; протестирован полный цикл с реальным Telegram-ботом.
+
+   `check` проверен на копии `deploy/server.example.yaml` во всех четырёх ветках (валидные vault, отсутствующий, обрезанный, чужой мастер-ключ). Полный цикл с живым ботом требует реальных учётных данных и стенда и **не выполнен** — это единственный открытый пункт DoD.

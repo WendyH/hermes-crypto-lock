@@ -137,8 +137,17 @@ IP: 203.0.113.14
 
 ## Тестирование
 
-- `FakeChannel`/`FakeBot`: тесты на порядок проверок, на чужой чат, на чужого пользователя, на повторное нажатие.
-- Тест гонки «одобрение против истечения»: CAS под мьютексом не пропускает одобрение после `expires_at`.
-- Тест содержимого: текст сообщения не содержит ни одного значения из фикстурного vault и ни одного имени ключа.
-- Тест дедупликации: два профиля с одинаковым токеном дают ровно один polling-цикл, а удаление одного не останавливает бота второго.
-- Тест деградации: `RecipientMissing` на `init` → `503` и отсутствие записи сессии.
+Граница проверяемого проходит по сети: всё, что решается до обращения к Telegram API, проверяется здесь; всё, что требует живого бота, проверяется на стороне `vault-server`, где живёт состояние.
+
+| Что проверяется | Тест | Где |
+| --- | --- | --- |
+| Разбор callback-строк и отказ на мусорных `approval_ref` | `parses_every_callback_action`, `rejects_garbage_approval_refs` | здесь |
+| Авторизация: чужой чат, чужой тред, профиль без треда | `rejects_a_callback_from_another_chat`, `rejects_a_callback_from_another_topic_in_the_same_chat`, `a_threadless_profile_ignores_the_topic`, `accepts_a_callback_from_the_expected_chat_and_thread` | здесь |
+| Текст сообщения: счётчики из `HCL1`, ни одного имени ключа и значения | `the_request_text_carries_counts_but_no_secret_material` | здесь |
+| Экранирование враждебного `hostname`, лимиты кнопок | `escapes_hostile_hostname`, `callback_data_fits_telegram_limit`, `revoke_button_only_for_live_proxy_lease` | здесь |
+| Бюджет ботов и дедупликация токенов | `deduplicates_shared_dedicated_tokens`, `caps_the_number_of_dedicated_bots` | здесь |
+| Гонка «одобрение против истечения»: CAS не пропускает одобрение после `expires_at` | `sweeper_expires_and_releases_pending`, `denial_is_visible_and_leaks_nothing` | `vault-server` |
+| Деградация `RecipientMissing` на `init` → `503` с `Retry-After`, слот `pending` возвращён | `a_failing_approval_channel_degrades_to_503_and_releases_the_slot` | `vault-server` |
+| Повторное нажатие кнопки даёт `AlreadyHandled` без второго перехода | `DecisionOutcome::AlreadyHandled` — ревью кода | — |
+
+Осознанно **не** делаем `FakeBot`: подмена HTTP-клиента `teloxide` проверяла бы мок вместо логики, а состояние решения и его гонки живут в `vault-server`, который уже покрыт. Дедупликация polling реального бота требует двух живых токенов и остаётся за интеграционным прогоном на стенде.

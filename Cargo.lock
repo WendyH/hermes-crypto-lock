@@ -2550,6 +2550,7 @@ dependencies = [
  "hcl-core",
  "secrecy",
  "serde",
+ "serde_json",
  "sha2",
  "teloxide",
  "thiserror 2.0.21",
