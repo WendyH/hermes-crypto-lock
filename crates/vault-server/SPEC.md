@@ -22,15 +22,23 @@ tags: [rust, axum, server]
 
 | Модуль | Роль |
 | --- | --- |
-| `api` | Маршруты `axum` (`/api/v1/session/*`, `/api/v1/health`), экстракторы, маппинг ошибок в `ErrorEnvelope` |
+| `api` | Маршруты `axum` (`/api/v1/session/*`, `/api/v1/lease/status`, `/api/v1/health`), экстракторы, маппинг ошибок в `ErrorEnvelope` |
 | `proxy` | Потоковый Egress Proxy `/proxy/{route}/{*path}`, проверка `LeaseRecord`, подстановка `proxy_secrets`, поддержка SSE |
 | `registry` | `ClientRegistry` за `ArcSwap`: профили, поиск по `client_id`, hot reload с отзывом лизов удалённых/отключённых тенантов |
-| `session` | `SessionStore`, `LeaseStore`, CAS-переходы, sweeper по TTL |
+| `session` | `SessionStore`, CAS-переходы сессий, sweeper по TTL |
+| `lease` | `LeaseStore`: активные прокси-лизы, привязка к IP, отзыв по `approval_ref` |
+| `state` | `AppState`: реестр, хранилища, мастер-ключ, `DecisionSink` для Telegram, `reload` и односекундный sweeper |
+| `envelope` | Сборка единственного зашифрованного конверта для одобренной сессии |
 | `vault` | Чтение 44-байтного заголовка `HCL1`, вывод file key, расшифровка, атомарная перезапись |
-| `crypto` | X25519, HKDF, AEAD, BLAKE3-256 + `subtle::ConstantTimeEq`, сборка AAD |
-| `approval` | Связывание с трейтом `ApprovalChannel` из общего крейта `approval`; конкретная реализация подставляется из `telegram-gateway` в `main` |
-| `admin` | Подкоманды CLI: токены, vault (`--stdin`, `set`), `rekey`, `check` |
-| `obs` | `tracing`, `request_id`, метрики |
+| `error` | `ErrorEnvelope` контракта и по-запросный контекст для корреляции логов |
+| `rate_limit` | Fixed-window лимиты на клиента, адрес пира и лиз |
+| `metrics` | Prometheus-текст на loopback-листенере |
+| `admin` | Подкоманды CLI: токены, vault (`--stdin`, `set`, `show-meta`), `rekey`, `check` |
+
+Криптопримитивы (X25519, HKDF, AEAD, BLAKE3-256, сборка AAD) и трейт `ApprovalChannel`
+приходят из общих крейтов `hcl-core` и `approval`: у сервера нет своих модулей `crypto`
+и `approval`, конкретная реализация канала подставляется из `telegram-gateway` в `main`.
+Наблюдаемость — `tracing` в `main` и модуль `metrics`, отдельного модуля `obs` нет.
 
 ## Состояние и конкурентность
 

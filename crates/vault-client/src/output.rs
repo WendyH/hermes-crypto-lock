@@ -31,14 +31,25 @@ pub fn emit_serialized<T: serde::Serialize>(value: &T) -> Result<(), ClientError
     Ok(())
 }
 
+/// Writes and flushes the buffer, keeping its pages pinned when `mem-lock` is on.
+/// The lock is advisory: a host that refuses `mlock`/`VirtualLock` still gets
+/// its secrets, only without the swap guarantee.
 fn write_stdout(buffer: &[u8]) -> Result<(), ClientError> {
-    let stdout = std::io::stdout();
-    let mut lock = stdout.lock();
-    lock.write_all(buffer)
-        .map_err(|err| ClientError::Internal(format!("cannot write stdout: {err}")))?;
-    lock.flush()
-        .map_err(|err| ClientError::Internal(format!("cannot flush stdout: {err}")))?;
-    Ok(())
+    #[cfg(feature = "mem-lock")]
+    let locked = crate::proc::lock_pages(buffer);
+    let result = (|| {
+        let stdout = std::io::stdout();
+        let mut lock = stdout.lock();
+        lock.write_all(buffer)
+            .map_err(|err| ClientError::Internal(format!("cannot write stdout: {err}")))?;
+        lock.flush()
+            .map_err(|err| ClientError::Internal(format!("cannot flush stdout: {err}")))
+    })();
+    #[cfg(feature = "mem-lock")]
+    if locked {
+        crate::proc::unlock_pages(buffer);
+    }
+    result
 }
 
 /// Serializes the one stdout object: compact, sorted keys, one trailing newline.

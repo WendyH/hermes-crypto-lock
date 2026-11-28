@@ -110,8 +110,7 @@ tags: [rust, cli, tls-pinning, zeroize]
 | Платформа | Механизм | Эффект |
 | --- | --- | --- |
 | Windows | `IsDebuggerPresent`, `CheckRemoteDebuggerPresent` (`windows-sys`) | Отказ при обнаружении отладчика |
-| Windows | `SetErrorMode(SEM_NOGPFAULTERRORBOX)` | Отключение диалога WER, который может сохранить дамп |
-| Linux | `prctl(PR_SET_DUMPABLE, 0)` | Запрет `ptrace` и core dump для процесса |
+| Windows | `SetErrorMode(SEM_NOGPFAULTERRORBOX)` | Отключение диалога WER, который может сохранить дамп || Linux | `prctl(PR_SET_DUMPABLE, 0)` | Запрет `ptrace` и core dump для процесса |
 | Linux | `setrlimit(RLIMIT_CORE, 0)` | Нет core-файла |
 | macOS | `ptrace(PT_DENY_ATTACH, 0, null, 0)` | Отладчик не может присоединиться |
 
@@ -126,6 +125,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+hcl-core = { path = "../hcl-core" }        # протокол, крипто, wire-типы
+hcl-config = { path = "../hcl-config" }    # vault.yaml
 zeroize = { version = "1.8", features = ["zeroize_derive"] }
 secrecy = { version = "0.10", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
@@ -134,14 +135,18 @@ x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
 hkdf = "0.12"
 sha2 = "0.10"
 aes-gcm = "0.10"
+subtle = "2"
 rand_core = { version = "0.6", features = ["getrandom"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json"] }
 rustls = "0.23"
 rustls-pki-types = "1"
-rustls-platform-verifier = "0.5"   # системные корни
+rustls-platform-verifier = "0.7"   # системные корни
 webpki-roots = "0.26"               # встроенный набор и fallback
+tokio = { version = "1", features = ["rt-multi-thread", "signal", "net", "time", "io-util", "sync"] }
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 tracing-appender = "0.2"
 url = "2"
 dirs = "5"
@@ -149,12 +154,20 @@ clap = { version = "4", features = ["derive"] }
 base64 = "0.22"
 thiserror = "2"
 
-region = { version = "3", optional = true }
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"                       # core dump, анти-отладка
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Threading",
+] }
 
 [features]
 default = []
-anti-debug = []
-mem-lock = ["dep:region"]
+anti-debug = []                      # opt-in: IsDebuggerPresent, prctl, ptrace
+mem-lock = []                        # opt-in: mlock/VirtualLock на буфере stdout
 
 [profile.release]
 opt-level = 3
