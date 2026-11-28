@@ -365,6 +365,60 @@ mod tests {
     use super::*;
     use crate::crypto::derive_vault_key;
 
+    /// A vault holds every tenant secret, so the atomic writer must not leave it
+    /// readable by other accounts. Windows relies on the ACL of the parent
+    /// directory instead, which is why this check is POSIX-only.
+    #[cfg(unix)]
+    #[test]
+    fn the_rewritten_vault_is_readable_only_by_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.hcl");
+        let master = [4u8; 32];
+        let client = ClientId::parse("tenant-a").unwrap();
+        write_atomic(
+            &path,
+            &seal_vault(
+                &master,
+                &client,
+                BTreeMap::new(),
+                BTreeMap::new(),
+                1,
+                fresh_salt(),
+                fresh_nonce(),
+                chrono::Utc::now(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(
+            mode & 0o777,
+            0o600,
+            "vault must not be group/world readable"
+        );
+        // Rewriting through the temp file must not widen it either.
+        write_atomic(
+            &path,
+            &seal_vault(
+                &master,
+                &client,
+                BTreeMap::new(),
+                BTreeMap::new(),
+                2,
+                fresh_salt(),
+                fresh_nonce(),
+                chrono::Utc::now(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "replace must keep 0600");
+    }
+
     fn fixture_secrets() -> (BTreeMap<String, String>, BTreeMap<String, String>) {
         let direct = [("LOCAL_DB_PASS".to_string(), "pw-1".to_string())]
             .into_iter()
