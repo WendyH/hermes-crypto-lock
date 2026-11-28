@@ -64,9 +64,8 @@ pub fn lock_pages(buffer: &[u8]) -> bool {
     {
         use windows_sys::Win32::System::Memory::VirtualLock;
         // SAFETY: same contract as mlock; the slice outlives the call.
-        let locked = unsafe {
-            VirtualLock(buffer.as_ptr().cast::<core::ffi::c_void>(), buffer.len()) != 0
-        };
+        let locked =
+            unsafe { VirtualLock(buffer.as_ptr().cast::<core::ffi::c_void>(), buffer.len()) != 0 };
         if !locked {
             tracing::debug!("VirtualLock refused; the buffer stays pageable");
         }

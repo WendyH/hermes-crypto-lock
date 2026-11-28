@@ -829,4 +829,63 @@ mod tests {
         assert_eq!(hash.len(), 64);
         assert!(!hash.contains("secret"));
     }
+
+    // --- callback authorization -------------------------------------------
+    //
+    // The gateway is the only place that decides whether a button press may
+    // reach the server, so these checks are the security boundary rather than
+    // cosmetics. They are pure functions of the update, which keeps them
+    // offline: no Bot, no Telegram API.
+
+    fn authorization(chat_id: i64, thread_id: Option<i32>) -> CallbackAuthorization {
+        CallbackAuthorization {
+            client_id: ClientId::parse("tenant-a").unwrap(),
+            chat_id,
+            message_thread_id: thread_id,
+            approver_ids: vec![42],
+        }
+    }
+
+    fn message(chat_id: i64, thread_id: Option<i32>) -> teloxide::types::MaybeInaccessibleMessage {
+        // Built from JSON so the fixture does not mirror every optional field of
+        // the upstream `Message` struct: only message_id, date and chat are
+        // required, which keeps this stable across teloxide upgrades.
+        let mut json = serde_json::json!({
+            "message_id": 1,
+            "date": 1_700_000_000i64,
+            "chat": {"id": chat_id, "type": "group", "title": "vault owners"},
+        });
+        if let Some(thread_id) = thread_id {
+            json["message_thread_id"] = serde_json::json!(thread_id);
+        }
+        let message: teloxide::types::Message =
+            serde_json::from_value(json).expect("fixture message");
+        teloxide::types::MaybeInaccessibleMessage::Regular(Box::new(message))
+    }
+
+    #[test]
+    fn accepts_a_callback_from_the_expected_chat_and_thread() {
+        let auth = authorization(-100_123, Some(7));
+        assert!(authorize(&message(-100_123, Some(7)), &auth, -100_123));
+    }
+
+    #[test]
+    fn rejects_a_callback_from_another_chat() {
+        let auth = authorization(-100_123, None);
+        // A different group, even with the right thread id, must not decide.
+        assert!(!authorize(&message(-100_456, None), &auth, -100_456));
+    }
+
+    #[test]
+    fn rejects_a_callback_from_another_topic_in_the_same_chat() {
+        let auth = authorization(-100_123, Some(7));
+        assert!(!authorize(&message(-100_123, Some(9)), &auth, -100_123));
+        assert!(!authorize(&message(-100_123, None), &auth, -100_123));
+    }
+
+    #[test]
+    fn a_threadless_profile_ignores_the_topic() {
+        let auth = authorization(-100_123, None);
+        assert!(authorize(&message(-100_123, Some(9)), &auth, -100_123));
+    }
 }

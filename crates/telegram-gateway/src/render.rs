@@ -244,6 +244,47 @@ mod tests {
         assert!(text.contains("Сессия: <code>7f2a91c4</code>"));
     }
 
+    /// The approval message is the one place a tenant's metadata reaches a human
+    /// chat, so it must carry the counts from the `HCL1` header and nothing that
+    /// could name or reveal a secret value.
+    #[test]
+    fn the_request_text_carries_counts_but_no_secret_material() {
+        let text = request_text(
+            &RequestView {
+                client_id: "hermes-win-prod-01",
+                hostname: Some("win-prod-01"),
+                platform: Some("windows"),
+                peer_ip: "203.0.113.14".parse().unwrap(),
+                direct_secret_count: 3,
+                proxy_route_count: 1,
+                lease_ttl_seconds: 600,
+                session_id: "7f2a91c4deadbeef",
+                requested_at: now(),
+                expires_at: now() + Duration::from_secs(120),
+            },
+            now(),
+        );
+        // Counts and routing are visible; identifiers and annotation are not.
+        assert!(text.contains("3 секрета"));
+        assert!(text.contains("1 маршрут"));
+        for forbidden in [
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "sk-",
+            "hcl_lease_",
+            "auth_token",
+            "password",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "approval text must not mention `{forbidden}`"
+            );
+        }
+        // The session id is truncated, never printed whole.
+        assert!(text.contains("7f2a91c4"));
+        assert!(!text.contains("7f2a91c4deadbeef"));
+    }
+
     #[test]
     fn pluralizes_counts() {
         assert!(plural_ru(5, "секрет", "секрета", "секретов").ends_with("секретов"));
