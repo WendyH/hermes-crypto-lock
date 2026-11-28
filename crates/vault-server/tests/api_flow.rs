@@ -48,6 +48,19 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    let channel = Arc::new(FakeChannel::default());
+    fixture_with_approval(channel.clone() as Arc<dyn ApprovalChannel>, channel)
+}
+
+/// `recorded` is the channel the tests drive (and read requests from); `approval`
+/// is what the server actually talks to, so a test can install a failing channel
+/// while keeping the recorder. When they differ, `Fixture::channel` stays empty on
+/// purpose: a test that reads it is testing the wrong channel and should fail
+/// loudly instead of silently seeing no requests.
+fn fixture_with_approval(
+    approval: Arc<dyn ApprovalChannel>,
+    recorded: Arc<FakeChannel>,
+) -> Fixture {
     let dir = TempDir::new().unwrap();
     let client_id = ClientId::parse("hermes-win-prod-01").unwrap();
     let vault_path = dir.path().join("vault.hcl");
@@ -118,14 +131,11 @@ fn fixture() -> Fixture {
         dir.path().join("server.yaml"),
     )
     .unwrap();
-    let channel = Arc::new(FakeChannel::default());
-    state
-        .set_approval(channel.clone() as Arc<dyn ApprovalChannel>)
-        .unwrap();
+    state.set_approval(approval).unwrap();
     Fixture {
         router: api::router(state.clone()),
         state,
-        channel,
+        channel: recorded,
         token,
         client_id,
         vault_path: dir.path().join("vault.hcl"),
@@ -535,4 +545,61 @@ async fn low_order_public_key_is_rejected() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["error"]["code"], "invalid_public_key");
     assert_eq!(fixture.state.sessions.pending_count(&fixture.client_id), 0);
+}
+
+/// A Telegram outage must degrade, not corrupt: the client is told to retry and
+/// the reserved `pending` slot is handed back, so one unreachable chat cannot
+/// keep the tenant at `max_pending_sessions` until the TTL sweeper runs.
+#[tokio::test]
+async fn a_failing_approval_channel_degrades_to_503_and_releases_the_slot() {
+    struct BrokenChannel;
+
+    #[async_trait::async_trait]
+    impl approval::ApprovalChannel for BrokenChannel {
+        async fn request(
+            &self,
+            _request: approval::ApprovalRequest,
+        ) -> Result<approval::ApprovalHandle, approval::ChannelError> {
+            Err(approval::ChannelError::RecipientMissing)
+        }
+
+        async fn withdraw(
+            &self,
+            _handle: &approval::ApprovalHandle,
+            _reason: approval::WithdrawReason,
+        ) -> Result<(), approval::ChannelError> {
+            Ok(())
+        }
+
+        async fn update(
+            &self,
+            _handle: &approval::ApprovalHandle,
+            _outcome: approval::Outcome,
+        ) -> Result<(), approval::ChannelError> {
+            Ok(())
+        }
+    }
+
+    let fixture = fixture_with_approval(Arc::new(BrokenChannel), Arc::new(FakeChannel::default()));
+    let (_sk_c, pk_c) = client_key();
+    let request = init_request(&fixture, &pk_c, &fixture.token);
+    let mut request = request;
+    request.extensions_mut().insert(ConnectInfo(PEER));
+    let response = fixture.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        response.headers().contains_key(header::RETRY_AFTER),
+        "a degraded approval channel must tell the client when to retry"
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["code"], "approval_channel_unavailable");
+
+    // The slot is free again and no session is left waiting for a human.
+    assert_eq!(fixture.state.sessions.pending_count(&fixture.client_id), 0);
+    let (_sk_c, pk_c) = client_key();
+    let (status, _) = call(&fixture, init_request(&fixture, &pk_c, &fixture.token)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
