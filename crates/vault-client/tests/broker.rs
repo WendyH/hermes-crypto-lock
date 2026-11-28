@@ -441,20 +441,38 @@ async fn the_secrets_mode_prints_one_object_and_drains_the_broker() {
     assert_eq!(String::from_utf8(second.stdout).unwrap(), "{}\n");
 }
 
-fn python() -> Option<&'static str> {
-    ["python3", "python"].into_iter().find(|candidate| {
-        Command::new(candidate)
-            .arg("--version")
-            .output()
-            .map(|output| output.status.success())
-            .unwrap_or(false)
-    })
+/// Highest version number of an interpreter that can actually run a script.
+///
+/// `--version` alone is not enough: the Microsoft Store ships `python3.exe` as an
+/// app-execution alias, which answers `--version` through the shell but cannot be
+/// spawned by `CreateProcess`, so `Command::new` fails with `ERROR_ACCESS_DENIED`
+/// (1920) only when the module is really executed.
+fn python() -> Option<String> {
+    const PROBE: &str = "import sys; print(sys.version_info[0])";
+    let mut usable: Vec<(&'static str, u32)> = ["python3", "python", "py"]
+        .into_iter()
+        .filter_map(|candidate| {
+            let output = Command::new(candidate).arg("-c").arg(PROBE).output().ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let major = String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .parse()
+                .ok()?;
+            Some((candidate, major))
+        })
+        .collect();
+    usable.sort_by_key(|(_, major)| std::cmp::Reverse(*major));
+    usable
+        .first()
+        .map(|(candidate, _)| (*candidate).to_string())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_hermes_plugin_reads_direct_secrets_over_the_same_ipc() {
     let Some(python) = python() else {
-        eprintln!("python is not installed; skipping the plugin check");
+        eprintln!("no usable python interpreter; skipping the plugin check");
         return;
     };
     let harness = harness(vec![payload(
@@ -466,7 +484,7 @@ async fn the_hermes_plugin_reads_direct_secrets_over_the_same_ipc() {
     let script =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/hermes/secrets_hcl.py");
 
-    let output = Command::new(python)
+    let output = Command::new(&python)
         .arg(script)
         .arg("--socket")
         .arg(&harness.socket)
