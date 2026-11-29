@@ -2549,6 +2549,7 @@ dependencies = [
  "dashmap",
  "hcl-config",
  "hcl-core",
+ "reqwest",
  "secrecy",
  "serde",
  "serde_json",

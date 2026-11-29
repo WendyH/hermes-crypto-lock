@@ -77,6 +77,21 @@ jobs:
             }
           }
 
+      - name: Windows installer helpers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./deploy/tests/install-helpers.tests.ps1
+
+      - name: Windows installer (unattended mode)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./deploy/tests/install-client-params.tests.ps1
+
+      - name: Linux installer (unattended mode)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash deploy/tests/install-client.test.sh
+
   specs:
     name: spec graph
     runs-on: ubuntu-latest

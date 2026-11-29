@@ -11,10 +11,23 @@ IPC один раз на старте Hermes и возвращает их орк
 
 1. Запустите broker на хосте (см. `deploy/README.md`, раздел 7.2) под той же учётной записью,
    что и Hermes: named pipe и Unix-сокет доступны только владельцу.
-2. Скопируйте `secrets_hcl.py` в каталог secret-source плагинов Hermes под именем
-   `secrets.hcl` (имя модуля задаёт Hermes; при другой схеме загрузки импортируйте
-   `fetch` из этого файла).
-3. При необходимости задайте путь к сокету:
+2. Скопируйте каталог `hcl/` в `<HERMES_HOME>/plugins/hcl`. Это полноценный
+   secret-source плагин Hermes: `plugin.yaml` + `__init__.py` (регистрирует
+   источник `hcl`) + `broker.py` (IPC v1). `install-client.ps1` делает это сам,
+   если не передан `-SkipHermesPlugin`.
+3. Включите источник в `<HERMES_HOME>/config.yaml` (инсталлер добавит это сам,
+   если не передан `-SkipHermesConfig`):
+
+   ```yaml
+   plugins:
+     enabled: [hcl]
+   secrets:
+     hcl:
+       enabled: true
+       socket: '\\.\pipe\hcl-hermes'
+   ```
+
+4. При необходимости задайте путь к сокету:
 
    | Платформа | По умолчанию | Переопределение |
    | --- | --- | --- |

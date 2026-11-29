@@ -109,6 +109,39 @@ sudo certbot certonly --standalone -d vault.example.com
 # затем скопируйте файлы из /etc/letsencrypt/live/vault.example.com/ по шагам выше
 ```
 
+Самоподписанный **leaf** для теста (не CA! rustls отклоняет `CaUsedAsEndEntity`,
+даже если SPKI-пин совпадает):
+
+```bash
+sudo openssl req -x509 -newkey rsa:2048 -nodes -days 7 \
+  -subj "/CN=147.45.216.66" \
+  -addext "basicConstraints=critical,CA:FALSE" \
+  -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
+  -addext "extendedKeyUsage=serverAuth" \
+  -addext "subjectAltName=IP:147.45.216.66" \
+  -keyout /etc/hermes-crypto-lock/tls/key.pem \
+  -out /etc/hermes-crypto-lock/tls/cert.pem
+sudo chown root:hermes-crypto-lock /etc/hermes-crypto-lock/tls/{key,cert}.pem
+sudo chmod 0640 /etc/hermes-crypto-lock/tls/{key,cert}.pem
+```
+
+Если Telegram доступен только через SOCKS-прокси, обязательно задайте
+`TELOXIDE_PROXY` в окружении сервиса: `Bot::new()` не читает переменные прокси,
+поэтому без этого polling уходит в вечный `TimedOut`. Сборка включает
+`reqwest/socks`. Дополнительно можно задать `HTTPS_PROXY`, `HTTP_PROXY` и
+`ALL_PROXY`. Например, в `/etc/systemd/system/hcl-server.service.d/proxy.conf`:
+
+```ini
+[Service]
+Environment="TELOXIDE_PROXY=socks5h://user:password@proxy.example:1080"
+Environment="HTTPS_PROXY=socks5h://user:password@proxy.example:1080"
+Environment="ALL_PROXY=socks5h://user:password@proxy.example:1080"
+```
+
+Если URL прокси содержит `%`, экранируйте его как `%%` (systemd раскрывает
+спецификаторы в `Environment=`), либо используйте `EnvironmentFile=` с правами
+`0600`.
+
 Пин SPKI для клиента:
 
 ```bash
@@ -191,6 +224,12 @@ gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-client.sh
 sudo --preserve-env=HCL_GITHUB_TOKEN bash install-client.sh --version 1.0.1
 ```
 
+При первом запуске установщик сам спросит `server_url`, `client_id`, токен
+(ввод скрыт) и pin и заполнит `vault.yaml`. Для необслуживаемой установки
+передайте `--server-url`, `--client-id`, `--auth-token`, `--pin` (лучше через
+`HCL_AUTH_TOKEN`) и `--no-prompt`. Сокет брокера по умолчанию —
+`/run/hermes-crypto-lock/broker.sock`.
+
 Скрипт ставит `vault-client` в `/usr/local/bin` и создаёт
 `/etc/hermes-crypto-lock/vault.yaml` (0600) из примера. Заполните:
 
@@ -238,6 +277,12 @@ gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-client.ps1
 .\install-client.ps1 -Version 1.0.1
 ```
 
+При первом запуске установщик сам спросит адрес сервера, `client_id`, токен
+(ввод скрыт) и pin, заполнит `vault.yaml`, синхронизирует сокет плагина Hermes
+и предложит зарегистрировать broker. Для необслуживаемой установки передайте
+`-ServerUrl`, `-ClientId`, `-AuthToken` (лучше через `$env:HCL_AUTH_TOKEN`),
+`-Pin` и `-NoPrompt`. Краткий путь — [QUICKSTART.md](../QUICKSTART.md).
+
 Если `gh` нет — скачайте `install-client.ps1` из Releases в браузере; токен всё
 равно нужен, чтобы установщик забрал zip и `SHA256SUMS`.
 
@@ -250,8 +295,17 @@ gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-client.ps1
   учётная запись, запустившая установщик; если Hermes работает под отдельной
   учёткой, добавьте её в ACL через `icacls`);
 - добавляет каталог в машинный `PATH`;
+- копирует `integrations/hermes/hcl` в `<HERMES_HOME>/plugins/hcl` и включает
+  `secrets.hcl` в `<HERMES_HOME>/config.yaml` (backup создаётся рядом); отключить
+  можно `-SkipHermesPlugin` / `-SkipHermesConfig`, а `<HERMES_HOME>` задать через
+  `-HermesHome`;
 - с `-RegisterBroker` регистрирует задачу планировщика `HCL-LeaseBroker` на
-  старт системы под текущей учёткой.
+  старт системы под текущей учёткой (`S4U`, без сохранения пароля, с откатом на
+  `Interactive`).
+
+Для необслуживаемой установки можно сразу передать `-ServerUrl`, `-ClientId`,
+`-AuthToken`, `-Pin` и `-BrokerSocket` — сгенерированный `vault.yaml` будет
+записан без BOM (serde_yaml не принимает BOM).
 
 Офлайн-установка:
 
@@ -296,9 +350,17 @@ Secret-source плагин для `direct`-секретов: скопируйт�
 3. `vault-client` (одноразово) → ровно один JSON в `stdout`, в Telegram пришёл
    запрос.
 4. «Одобрить» → клиент завершился `0`; «Отклонить» → код `6`.
-5. `curl -H "Authorization: Bearer <lease_token>" https://<server>/proxy/<route>/...`
+5. `curl -H "Authorization: Bearer <access_token>" https://<server>/proxy/<route>/...`
    → ответ внешнего API; после «🛑 Отозвать сессию» — `401 lease_expired_or_revoked`.
-6. `vault-client --token ...` при живом broker → `{"access_token":...,"expires_in":...}`.
+6. `vault-client --token ...` при живом broker → `{"access_token":...,"expires_in":...}`
+   (весь JSON, как требует `key_cmd`). Для ручного `curl` извлеките **поле**:
+   ```bash
+   lease=$(vault-client --token --route openai --config /etc/hermes-crypto-lock/vault.yaml \
+     | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+   curl -H "x-hcl-lease-token: $lease" https://<server>/api/v1/lease/status
+   ```
+   Подстановка всей строки вывода вместо поля даёт `401 lease_expired_or_revoked`.
+   Настоящий `access_token` имеет префикс `hcl_lease_` и длину 53.
 
 ## Типовые проблемы
 

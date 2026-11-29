@@ -45,6 +45,7 @@ jobs:
           cp deploy/windows/install-broker-service.ps1 "$root/deploy/windows/"
           cp README.md "$root/"
           cp integrations/hermes/secrets_hcl.py integrations/hermes/README.md "$root/integrations/hermes/"
+          cp -r integrations/hermes/hcl "$root/integrations/hermes/"
           tar -C dist -czf "dist/hermes-crypto-lock-${version}-x86_64-unknown-linux-gnu.tar.gz" \
             "hermes-crypto-lock-${version}"
           cd dist
@@ -86,6 +87,7 @@ jobs:
           Copy-Item deploy\windows\install-broker-service.ps1 "$root\deploy\windows\"
           Copy-Item README.md "$root\"
           Copy-Item integrations\hermes\secrets_hcl.py,integrations\hermes\README.md "$root\integrations\hermes\"
+          Copy-Item integrations\hermes\hcl "$root\integrations\hermes\hcl" -Recurse -Force
           $zip = "dist\hermes-crypto-lock-$version-x86_64-pc-windows-msvc.zip"
           Compress-Archive -Path $root -DestinationPath $zip -Force
           $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash

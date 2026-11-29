@@ -6,6 +6,13 @@
 
 ## Установка
 
+**Самый простой путь — [QUICKSTART.md](QUICKSTART.md):** скачать один установщик
+из Releases и ответить на три вопроса (адрес сервера, `client_id`, токен; pin
+спрашивается следом). Установщик сам проверит SHA-256, заполнит `vault.yaml`,
+включит плагин `hcl` в Hermes и зарегистрирует broker как службу. Для
+автоматизации те же значения можно передать параметрами или через переменные
+окружения — мастер тогда не запускается.
+
 Готовые бинарники, установщики и `SHA256SUMS` — в [Releases](https://github.com/WendyH/hermes-crypto-lock/releases).
 
 Репозиторий приватный, поэтому установщику нужен токен с правом `Contents: read`.
@@ -48,7 +55,7 @@ gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-client.ps1
 | `vault-server` | Axum API, `SessionStore`/`LeaseStore`, Egress Proxy, метрики, админ-CLI |
 | `telegram-gateway` | `teloxide`-поллинг, кнопки Approve/Deny/Revoke, маршрутизация чатов |
 | `vault-client` | Одноразовый CLI и lease-broker: handshake, пиннинг, IPC (named pipe/Unix-сокет), `--token`, `--secrets`, `ack` |
-| `integrations/hermes` | Secret-source плагин Hermes (`secrets_hcl.py`, stdlib), читает `direct`-секреты из broker'а |
+| `integrations/hermes` | Secret-source плагин Hermes (`hcl/`: `plugin.yaml` + `__init__.py` + `broker.py`) и CLI-отладчик `secrets_hcl.py`, читают `direct`-секреты из broker'а |
 
 ```bash
 cargo build --release
@@ -76,8 +83,26 @@ target/release/vault-client --config vault.yaml
 # долгоживущий broker на хосте: лиз в RAM + локальный IPC
 target/release/vault-client --broker --config vault.yaml
 
-# key_cmd для Hermes: только токен, из RAM broker'а
+# key_cmd для Hermes: ровно один JSON {access_token, expires_in} из RAM broker'а
 target/release/vault-client --token --route openai --config vault.yaml
+```
+
+`--token` печатает **весь JSON-объект** (таков контракт `key_cmd` Hermes), а не голый
+токен. Для ручного `curl` берите поле `access_token`: если подставить в заголовок
+всю строку вывода, сервер ответит `401 lease_expired_or_revoked`.
+
+```powershell
+$json  = & .\vault-client.exe --token --route e2e --config vault.yaml
+$lease = ($json | ConvertFrom-Json).access_token  # hcl_lease_* , длина 53
+curl.exe -H "x-hcl-lease-token: $lease" --cacert ca.pem `
+  https://vault.example.com:9443/api/v1/lease/status
+```
+
+```bash
+lease=$(vault-client --token --route e2e --config vault.yaml \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+curl -H "x-hcl-lease-token: $lease" --cacert ca.pem \
+  https://vault.example.com:9443/api/v1/lease/status
 ```
 
 Перед первым запуском создайте профиль (`token new`, `vault create`) — команды описаны в [`crates/vault-server/SPEC.md`](crates/vault-server/SPEC.md#админский-cli), пошаговый runbook — в [`deploy/README.md`](deploy/README.md).

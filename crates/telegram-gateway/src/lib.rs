@@ -40,6 +40,21 @@ use render::{
 pub const MAX_DEDICATED_BOTS: usize = 16;
 const POLL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// `Bot::new()` uses a 17 second HTTP timeout, which is shorter than our
+/// long-poll timeout: every `getUpdates` was aborted as `TimedOut` before
+/// Telegram could answer. Explicitly give the client headroom and honor
+/// `TELOXIDE_PROXY` for hosts that reach Telegram through a SOCKS proxy.
+fn bot_from_token(token: &str) -> Bot {
+    let builder =
+        teloxide::net::default_reqwest_settings().timeout(POLL_TIMEOUT + Duration::from_secs(15));
+    let builder = match std::env::var("TELOXIDE_PROXY") {
+        Ok(proxy) if !proxy.is_empty() => builder
+            .proxy(reqwest::Proxy::all(proxy).unwrap_or_else(|_| panic!("invalid TELOXIDE_PROXY"))),
+        _ => builder,
+    };
+    Bot::with_client(token, builder.build().expect("client creation failed"))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
     #[error("at most {MAX_DEDICATED_BOTS} dedicated bots are supported, got {0}")]
@@ -121,7 +136,7 @@ impl TelegramGateway {
         });
         let _ = gateway.self_weak.set(Arc::downgrade(&gateway));
         if let Some(token) = shared_token {
-            let runner = spawn_bot(gateway.clone(), Bot::new(&token))?;
+            let runner = spawn_bot(gateway.clone(), bot_from_token(&token))?;
             *gateway.shared.lock().expect("shared bot lock") = Some(runner);
             info!("telegram shared bot polling started");
         }
@@ -200,7 +215,7 @@ impl TelegramGateway {
                         .load()
                         .telegram_shared_bot_token
                         .as_ref()
-                        .map(|token| Bot::new(token.expose_secret()))
+                        .map(|token| bot_from_token(token.expose_secret()))
                         .ok_or(ChannelError::Unavailable),
                     None => Err(ChannelError::Unavailable),
                 }
@@ -217,12 +232,12 @@ impl TelegramGateway {
                         .get()
                         .and_then(Weak::upgrade)
                         .ok_or(ChannelError::Unavailable)?;
-                    let runner = spawn_bot(this, Bot::new(bot_token.expose_secret()))
+                    let runner = spawn_bot(this, bot_from_token(bot_token.expose_secret()))
                         .map_err(|_| ChannelError::Unavailable)?;
                     entry.insert(runner);
                     info!("dedicated telegram bot polling started");
                 }
-                Ok(Bot::new(bot_token.expose_secret()))
+                Ok(bot_from_token(bot_token.expose_secret()))
             }
         }
     }

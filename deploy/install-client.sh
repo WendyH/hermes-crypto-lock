@@ -16,6 +16,13 @@ RUNTIME_DIR="hermes-crypto-lock"
 BINARY=""
 BROKER=0
 ASSUME_YES=0
+NO_PROMPT=0
+SERVER_URL="${HCL_SERVER_URL:-}"
+CLIENT_ID="${HCL_CLIENT_ID:-}"
+AUTH_TOKEN="${HCL_AUTH_TOKEN:-}"
+PIN="${HCL_PIN:-}"
+CA_FILE="${HCL_CA_FILE:-}"
+SOCKET="${HCL_BROKER_SOCKET:-}"
 
 usage() {
   cat <<'EOF'
@@ -28,8 +35,20 @@ Usage: install-client.sh [options]
       --broker          install a systemd unit for `vault-client --broker`
       --user NAME       account that runs Hermes and the broker (default: $SUDO_USER)
       --runtime-dir DIR runtime directory name for the broker socket
-  -y, --yes             do not ask for confirmation
+      --server-url URL  HTTPS address of the HCL server
+      --client-id ID    client profile name
+      --auth-token TOK  client token (prefer HCL_AUTH_TOKEN: argv is visible)
+      --pin PIN         SPKI SHA-256 pin of the server certificate
+      --ca-file PATH    private CA certificate (sets verify_platform_roots: false)
+      --socket PATH     broker socket (default: /run/<runtime-dir>/broker.sock)
+      --no-prompt       never ask questions; leave any missing values as-is
+  -y, --yes             do not ask for installation confirmation
   -h, --help            show this help
+
+Without --no-prompt, a fresh vault.yaml is filled in by a short interactive
+wizard. All values can also come from the environment:
+  HCL_SERVER_URL, HCL_CLIENT_ID, HCL_AUTH_TOKEN, HCL_PIN, HCL_CA_FILE,
+  HCL_BROKER_SOCKET
 
 Environment:
   HCL_REPO          GitHub repository (default: WendyH/hermes-crypto-lock)
@@ -42,6 +61,13 @@ EOF
 die() { printf 'install-client: %s\n' "$*" >&2; exit 1; }
 log() { printf '==> %s\n' "$*"; }
 
+valid_url()    { [[ "$1" =~ ^https://[^[:space:]/]+(:[0-9]+)?/?$ ]]; }
+valid_client() { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]{2,63}$ ]]; }
+valid_token()  { [[ "$1" =~ ^hcl_v1_[A-Za-z0-9_-]{20,}$ ]]; }
+valid_pin()    { [[ "$1" =~ ^[A-Za-z0-9_-]{43}=?$ ]]; }
+# Escape the characters that are special inside a sed replacement.
+sed_escape()   { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+
 while [ $# -gt 0 ]; do
   case "$1" in
     -v|--version) VERSION="${2:?--version needs a value}"; shift 2 ;;
@@ -51,6 +77,13 @@ while [ $# -gt 0 ]; do
     --broker) BROKER=1; shift ;;
     --user) SERVICE_USER="${2:?--user needs a value}"; shift 2 ;;
     --runtime-dir) RUNTIME_DIR="${2:?--runtime-dir needs a value}"; shift 2 ;;
+    --server-url) SERVER_URL="${2:?--server-url needs a value}"; shift 2 ;;
+    --client-id) CLIENT_ID="${2:?--client-id needs a value}"; shift 2 ;;
+    --auth-token) AUTH_TOKEN="${2:?--auth-token needs a value}"; shift 2 ;;
+    --pin) PIN="${2:?--pin needs a value}"; shift 2 ;;
+    --ca-file) CA_FILE="${2:?--ca-file needs a value}"; shift 2 ;;
+    --socket) SOCKET="${2:?--socket needs a value}"; shift 2 ;;
+    --no-prompt) NO_PROMPT=1; shift ;;
     -y|--yes) ASSUME_YES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1 (try --help)" ;;
@@ -134,6 +167,35 @@ else
   EXAMPLE_DIR="$SRC/deploy"
 fi
 
+# First-run wizard: ask only for values we do not already have. Passing every
+# value as a parameter/environment variable gives a fully unattended install.
+if [ ! -f "$CONFIG_DIR/vault.yaml" ] && [ "$NO_PROMPT" -eq 0 ]; then
+  printf '\n%s\n' 'Hermes Crypto Lock — первая настройка клиента'
+  printf '%s\n' 'Эти данные выдаёт администратор сервера (см. deploy/INSTALL.md).' ''
+  while ! valid_url "$SERVER_URL"; do
+    read -rp 'HTTPS-адрес сервера (https://host:port): ' SERVER_URL
+    valid_url "$SERVER_URL" || printf '%s\n' 'Нужен HTTPS-адрес вида https://host:port' >&2
+  done
+  while ! valid_client "$CLIENT_ID"; do
+    read -rp 'Имя клиента (client_id, латиницей): ' CLIENT_ID
+    valid_client "$CLIENT_ID" || printf '%s\n' 'Имя: 3..64 символа, a-z/0-9/-/_, начинается с буквы или цифры' >&2
+  done
+  while ! valid_token "$AUTH_TOKEN"; do
+    read -rs -p 'Токен клиента (hcl_v1_..., ввод скрыт): ' AUTH_TOKEN
+    printf '\n'
+    valid_token "$AUTH_TOKEN" || printf '%s\n' 'Токен должен начинаться с hcl_v1_' >&2
+  done
+  while ! valid_pin "$PIN"; do
+    read -rp 'SPKI SHA-256 pin (43 символа base64url): ' PIN
+    valid_pin "$PIN" || printf '%s\n' 'Ожидается 43 символа base64url' >&2
+  done
+  if [ -z "$CA_FILE" ]; then
+    read -rp 'Свой CA-сертификат? [y/N] ' answer
+    case "$answer" in y|Y|yes|YES|д|Д|да|Да) read -rp 'Путь к CA-файлу: ' CA_FILE ;; esac
+  fi
+  printf '\n'
+fi
+
 if [ "$ASSUME_YES" -eq 0 ]; then
   printf 'Install Hermes Crypto Lock client %s into %s? [y/N] ' "$VERSION" "$DEST"
   read -r answer
@@ -148,7 +210,25 @@ install -d -m 0750 "$CONFIG_DIR"
 if [ ! -f "$CONFIG_DIR/vault.yaml" ]; then
   if [ -f "$EXAMPLE_DIR/vault.example.yaml" ]; then
     install -m 0600 "$EXAMPLE_DIR/vault.example.yaml" "$CONFIG_DIR/vault.yaml"
-    log "wrote $CONFIG_DIR/vault.yaml from the example — fill in server_url, auth_token and the pin"
+    # Fill what the wizard/parameters gave us. The socket must match the one
+    # the systemd unit creates, not the Windows example value.
+    [ -n "$SOCKET" ] || SOCKET="/run/${RUNTIME_DIR}/broker.sock"
+    SED_ARGS=()
+    if [ -n "$SERVER_URL" ]; then SED_ARGS+=(-e "s|^server_url:.*|server_url: \"$(sed_escape "$SERVER_URL")\"|"); fi
+    if [ -n "$CLIENT_ID" ]; then SED_ARGS+=(-e "s|^client_id:.*|client_id: \"$(sed_escape "$CLIENT_ID")\"|"); fi
+    if [ -n "$AUTH_TOKEN" ]; then SED_ARGS+=(-e "s|^auth_token:.*|auth_token: \"$(sed_escape "$AUTH_TOKEN")\"|"); fi
+    if [ -n "$PIN" ]; then SED_ARGS+=(-e "s|\"REPLACE_WITH_BASE64URL_SHA256_OF_SPKI\"|\"$(sed_escape "$PIN")\"|"); fi
+    SED_ARGS+=(-e "s|^  socket:.*|  socket: '$(sed_escape "$SOCKET")'|")
+    if [ -n "$CA_FILE" ]; then
+      SED_ARGS+=(-e "s|^  verify_platform_roots:.*|  verify_platform_roots: false|")
+      SED_ARGS+=(-e "s|^  # ca_file:.*|  ca_file: '$(sed_escape "$CA_FILE")'|")
+    fi
+    sed -i "${SED_ARGS[@]}" "$CONFIG_DIR/vault.yaml"
+    if [ -n "$SERVER_URL" ] && [ -n "$AUTH_TOKEN" ] && [ -n "$PIN" ]; then
+      log "wrote $CONFIG_DIR/vault.yaml with the supplied connection details"
+    else
+      log "wrote $CONFIG_DIR/vault.yaml from the example — fill in the remaining placeholders"
+    fi
   else
     log "warning: vault.example.yaml not found; create $CONFIG_DIR/vault.yaml manually"
   fi
