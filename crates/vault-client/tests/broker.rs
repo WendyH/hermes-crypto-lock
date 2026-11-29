@@ -441,18 +441,21 @@ async fn the_secrets_mode_prints_one_object_and_drains_the_broker() {
     assert_eq!(String::from_utf8(second.stdout).unwrap(), "{}\n");
 }
 
-/// Highest version number of an interpreter that can actually run a script.
+/// Interpreter that can actually run a script, resolved to an absolute path.
 ///
-/// `--version` alone is not enough: the Microsoft Store ships `python3.exe` as an
-/// app-execution alias, which answers `--version` through the shell but cannot be
-/// spawned by `CreateProcess`, so `Command::new` fails with `ERROR_ACCESS_DENIED`
-/// (1920) only when the module is really executed.
-fn python() -> Option<String> {
+/// Probing by name is not enough on Windows: the Microsoft Store installs
+/// `python3.exe` as an *app-execution alias*. Running it through a shell works,
+/// but `CreateProcess` on that path fails intermittently with
+/// `ERROR_ACCESS_DENIED` (1920) — the alias resolves at spawn time and the reparse
+/// point is not always ready. Resolve the name to a real file first and skip the
+/// `WindowsApps` stubs, then prefer the newest major version.
+fn python() -> Option<std::path::PathBuf> {
     const PROBE: &str = "import sys; print(sys.version_info[0])";
-    let mut usable: Vec<(&'static str, u32)> = ["python3", "python", "py"]
+    let mut usable: Vec<(std::path::PathBuf, u32)> = ["python3", "python", "py"]
         .into_iter()
-        .filter_map(|candidate| {
-            let output = Command::new(candidate).arg("-c").arg(PROBE).output().ok()?;
+        .flat_map(resolve_candidates)
+        .filter_map(|path| {
+            let output = Command::new(&path).arg("-c").arg(PROBE).output().ok()?;
             if !output.status.success() {
                 return None;
             }
@@ -460,13 +463,45 @@ fn python() -> Option<String> {
                 .trim()
                 .parse()
                 .ok()?;
-            Some((candidate, major))
+            Some((path, major))
         })
         .collect();
-    usable.sort_by_key(|(_, major)| std::cmp::Reverse(*major));
-    usable
-        .first()
-        .map(|(candidate, _)| (*candidate).to_string())
+    usable.sort_by(|a, b| b.1.cmp(&a.1));
+    usable.into_iter().map(|(path, _)| path).next()
+}
+
+/// Every real executable behind a bare name, skipping Windows Store aliases.
+fn resolve_candidates(name: &'static str) -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        let Ok(output) = Command::new("where").arg(name).output() else {
+            return Vec::new();
+        };
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .filter(|line| !line.to_lowercase().contains("windowsapps"))
+            .map(std::path::PathBuf::from)
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("sh")
+            .arg("-c")
+            .arg(format!("command -v {name}"))
+            .output()
+            .ok()
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
