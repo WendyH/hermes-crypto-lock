@@ -1,8 +1,8 @@
 # Hermes Crypto Lock — install vault-client on Windows.
 #
-#   .\install-client.ps1 -Version 1.0.0
-#   .\install-client.ps1 -Version 1.0.0 -RegisterBroker
-#   .\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.0.0-x86_64-pc-windows-msvc.zip
+#   .\install-client.ps1 -Version 1.0.1
+#   .\install-client.ps1 -Version 1.0.1 -RegisterBroker
+#   .\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.0.1-x86_64-pc-windows-msvc.zip
 #
 # Run elevated for the default paths. The script is idempotent and never
 # overwrites an existing vault.yaml.
@@ -20,7 +20,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Repo = if ($env:HCL_REPO) { $env:HCL_REPO } else { "WendyH/hermes-crypto-lock" }
-if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "1.0.0" }
+if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "1.0.1" }
 
 function Write-Step([string]$Text) { Write-Host "==> $Text" }
 function Test-Admin {

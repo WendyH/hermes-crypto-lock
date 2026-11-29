@@ -39,7 +39,7 @@ export HCL_GITHUB_TOKEN=github_pat_...   # fine-grained token, Contents: read
 Скачать сами установщики удобнее через `gh` (или из веб-интерфейса Releases):
 
 ```bash
-gh release download v1.0.0 -R WendyH/hermes-crypto-lock \
+gh release download v1.0.1 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p install-client.sh -p install-client.ps1 -p SHA256SUMS
 ```
 
@@ -53,11 +53,11 @@ gh release download v1.0.0 -R WendyH/hermes-crypto-lock \
 
 ```bash
 export HCL_GITHUB_TOKEN=github_pat_...
-gh release download v1.0.0 -R WendyH/hermes-crypto-lock \
+gh release download v1.0.1 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 
-sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.0
+sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.1
 ```
 
 Скрипт идемпотентен:
@@ -78,7 +78,7 @@ sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.0
 
 ```bash
 cargo build --release -p vault-server -p vault-client
-sudo bash deploy/install-server.sh --binary-dir target/release --version 1.0.0
+sudo bash deploy/install-server.sh --binary-dir target/release --version 1.0.1
 ```
 
 ### Настройка
@@ -162,8 +162,8 @@ curl -s https://vault.example.com:8443/api/v1/health
 ### Обновление
 
 ```bash
-gh release download v1.0.0 -R WendyH/hermes-crypto-lock -p install-server.sh
-sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.0
+gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-server.sh
+sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.1
 sudo systemctl restart hcl-server
 ```
 
@@ -187,8 +187,8 @@ sudo userdel hermes-crypto-lock 2>/dev/null || true
 
 ```bash
 export HCL_GITHUB_TOKEN=github_pat_...
-gh release download v1.0.0 -R WendyH/hermes-crypto-lock -p install-client.sh
-sudo --preserve-env=HCL_GITHUB_TOKEN bash install-client.sh --version 1.0.0
+gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-client.sh
+sudo --preserve-env=HCL_GITHUB_TOKEN bash install-client.sh --version 1.0.1
 ```
 
 Скрипт ставит `vault-client` в `/usr/local/bin` и создаёт
@@ -216,7 +216,7 @@ Broker должен работать под **той же учётной зап�
 Unix-сокет создаётся с правами `0600`.
 
 ```bash
-sudo bash install-client.sh --version 1.0.0 --broker --user hermes
+sudo bash install-client.sh --version 1.0.1 --broker --user hermes
 sudo systemctl start hcl-broker
 journalctl -u hcl-broker -f
 ```
@@ -234,8 +234,8 @@ vault-client --secrets --config /etc/hermes-crypto-lock/vault.yaml
 
 ```powershell
 $env:HCL_GITHUB_TOKEN = "github_pat_..."
-gh release download v1.0.0 -R WendyH/hermes-crypto-lock -p install-client.ps1
-.\install-client.ps1 -Version 1.0.0
+gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-client.ps1
+.\install-client.ps1 -Version 1.0.1
 ```
 
 Если `gh` нет — скачайте `install-client.ps1` из Releases в браузере; токен всё
@@ -256,7 +256,7 @@ gh release download v1.0.0 -R WendyH/hermes-crypto-lock -p install-client.ps1
 Офлайн-установка:
 
 ```powershell
-.\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.0.0-x86_64-pc-windows-msvc.zip
+.\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.0.1-x86_64-pc-windows-msvc.zip
 ```
 
 Для установки в пользовательский каталог без прав администратора:

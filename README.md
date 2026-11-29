@@ -13,24 +13,24 @@
 
 ```bash
 export HCL_GITHUB_TOKEN=github_pat_...          # или ghp_...
-gh release download v1.0.0 -R WendyH/hermes-crypto-lock \
+gh release download v1.0.1 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p install-client.sh -p SHA256SUMS
 ```
 
 ```bash
 # сервер, Linux (root, systemd)
-sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.0
+sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.1
 
 # клиент, Linux
-sudo --preserve-env=HCL_GITHUB_TOKEN bash install-client.sh --version 1.0.0 --broker --user hermes
+sudo --preserve-env=HCL_GITHUB_TOKEN bash install-client.sh --version 1.0.1 --broker --user hermes
 ```
 
 Windows-клиент (PowerShell администратора):
 
 ```powershell
 $env:HCL_GITHUB_TOKEN = "github_pat_..."
-gh release download v1.0.0 -R WendyH/hermes-crypto-lock -p install-client.ps1
-.\install-client.ps1 -Version 1.0.0
+gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-client.ps1
+.\install-client.ps1 -Version 1.0.1
 ```
 
 Без `gh` скачайте assets из веб-интерфейса Releases под своей учётной записью.
