@@ -65,7 +65,8 @@ sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.1
 - ставит `hcl-server` и `vault-client` в `/opt/hermes-crypto-lock/bin`;
 - создаёт системного пользователя `hermes-crypto-lock`;
 - создаёт `/etc/hermes-crypto-lock` (0750) и `/var/lib/hermes-crypto-lock/vaults` (0700);
-- генерирует `/etc/hermes-crypto-lock/server.env` с мастер-ключом (0600);
+- генерирует `/etc/hermes-crypto-lock/server.env` с мастер-ключом (`0640 root:<сервисный пользователь>`;
+  если сервисного пользователя нет — `0600`);
 - кладёт `server.yaml` из примера, **не перезаписывая** существующий;
 - ставит и включает `hcl-server.service`;
 - проверяет SHA-256 скачанного архива.
@@ -85,12 +86,15 @@ sudo bash deploy/install-server.sh --binary-dir target/release --version 1.0.1
 
 Отредактируйте `/etc/hermes-crypto-lock/server.yaml`:
 
-- `public_base_url` — внешний URL, например `https://vault.example.com:8443`;
-- `bind` — адрес и порт прослушивания;
-- `tls.cert_path` / `tls.key_path` — сертификат и ключ;
-- `telegram_shared_bot_token` — токен бота;
-- `clients[]` — `client_id`, `telegram.chat_id`, `approver_ids`,
-  `allowed_cidrs`, `vault_file_path`, `proxy_routes`.
+- `public_base_url` — внешний URL, например `https://vault.example.com:9443`;
+- `bind` — адрес и порт прослушивания, `metrics_bind` — метрики на localhost;
+- `tls.cert_path` / `tls.key_path` — сертификат и ключ, `tls.min_protocol`;
+- `telegram_shared_bot_token` — токен бота (или отдельный `bot_token` в
+  `clients[].telegram` при `mode: dedicated`);
+- `clients[]` — `client_id`, `telegram.mode`/`telegram.chat_id`, `approver_ids`,
+  `allowed_cidrs`, `vault_file_path`, `session_ttl_seconds` (30..300),
+  `lease_ttl_seconds` (300..86400), `bind_lease_to_peer_ip`, `proxy_routes`;
+  `enabled: false` временно отключает клиента.
 
 TLS-файлы должны быть доступны пользователю сервиса:
 
@@ -175,7 +179,33 @@ printf '%s' '{"direct_secrets":{"LOCAL_DB_PASS":"..."},"proxy_secrets":{"OPENAI_
 ```
 
 Vault-файлы создаются с правами `0600` от имени сервиса — сервер сможет их
-прочитать, а другие пользователи хоста нет.
+прочитать, а другие пользователи хоста нет. Команды `vault create/update/set`
+нужно запускать от имени сервисного пользователя (`runuser -u ...`), иначе
+владельцем файла станет `root` и горячая перезагрузка конфига будет отклонена.
+
+### Реальный провайдер ИИ (пример: OpenCode Go)
+
+Секрет провайдера хранится только в vault и подставляется в заголовок прокси.
+Например, для Go-тарифа OpenCode (`hy4-flash-free`, `hy3` и другие):
+
+```yaml
+proxy_routes:
+  opencode:
+    upstream_url: "https://opencode.ai/inference/go/openai"
+    secret_key: "OPENCODE_GO_KEY"
+    inject_header: "Authorization"
+    inject_format: "Bearer {secret}"
+    path_prefix: "/v1/"
+    allowed_methods: ["GET", "POST"]
+```
+
+Ключ кладётся скрыто: `hcl-server ... vault set --client <id> --proxy OPENCODE_GO_KEY`.
+Клиент обращается к `https://<server>/proxy/opencode/v1/chat/completions` и
+должен передавать свой `key_cmd` (`vault-client --token --route opencode ...`).
+Go-шлюз требует стабильный заголовок `x-opencode-session`; Hermes версии
+`>=0.21.6` отправляет его сам. Прямые `curl`-запросы с произвольным session-id
+могут получить `400` от шлюза провайдера — это не ошибка HCL. Список моделей
+проверяется так: `curl -H "x-hcl-lease-token: <access_token>" .../v1/models`.
 
 Проверка и запуск:
 
