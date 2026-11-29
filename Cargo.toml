@@ -31,7 +31,6 @@ tower = { version = "0.5", features = ["limit"] }
 tower-http = { version = "0.6", features = ["trace", "limit", "timeout"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json", "stream"] }
 http = "1"
-http-body = "1"
 http-body-util = "0.1"
 bytes = "1"
 futures-util = "0.3"

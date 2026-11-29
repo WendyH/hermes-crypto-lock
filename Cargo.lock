@@ -1012,6 +1012,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "subtle",
+ "tempfile",
  "thiserror 2.0.21",
  "x25519-dalek",
  "zeroize",
