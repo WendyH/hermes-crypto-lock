@@ -123,14 +123,22 @@ jobs:
             install-server.sh install-client.sh install-client.ps1 > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Create release
+      # Re-running a release (a re-pushed tag, a retried job) must converge on the
+      # same result instead of failing with "a release with the same tag name
+      # already exists", which is what a plain `gh release create` does.
+      - name: Create or update release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --verify-tag \
-            --title "Hermes Crypto Lock ${version}" \
-            --generate-notes
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME exists; replacing its assets"
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --verify-tag \
+              --title "Hermes Crypto Lock ${version}" \
+              --generate-notes
+          fi

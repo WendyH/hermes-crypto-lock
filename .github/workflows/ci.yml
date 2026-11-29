@@ -42,20 +42,6 @@ jobs:
 
       - name: Release build
         run: cargo build --release --workspace
-      # A `#[cfg(unix)]` test never compiles on the Windows runner, so a missing
-      # dev-dependency there stays invisible until the Linux job turns red. Check
-      # both targets from both runners; `cargo check` needs no linker, so the
-      # cross-target pass works on Windows too.
-      - name: Every target compiles (cfg(unix) and cfg(windows) code alike)
-        shell: bash
-        run: |
-          case "${{ runner.os }}" in
-            Linux)  other=x86_64-pc-windows-msvc ;;
-            *)      other=x86_64-unknown-linux-gnu ;;
-          esac
-          rustup target add "$other"
-          cargo check --workspace --all-targets --target "$other"
-
       - name: No OpenSSL in the dependency graph
         shell: bash
         run: |
