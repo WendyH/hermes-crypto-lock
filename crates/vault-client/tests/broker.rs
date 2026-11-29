@@ -466,7 +466,7 @@ fn python() -> Option<std::path::PathBuf> {
             Some((path, major))
         })
         .collect();
-    usable.sort_by(|a, b| b.1.cmp(&a.1));
+    usable.sort_by_key(|(_, major)| std::cmp::Reverse(*major));
     usable.into_iter().map(|(path, _)| path).next()
 }
 
