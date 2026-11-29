@@ -23,10 +23,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The channel comes from rust-toolchain.toml, so a new `stable` release
+      # cannot turn a green build red on a clippy lint added in a minor version.
       - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+        run: rustup show
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -42,6 +42,19 @@ jobs:
 
       - name: Release build
         run: cargo build --release --workspace
+      # A `#[cfg(unix)]` test never compiles on the Windows runner, so a missing
+      # dev-dependency there stays invisible until the Linux job turns red. Check
+      # both targets from both runners; `cargo check` needs no linker, so the
+      # cross-target pass works on Windows too.
+      - name: Every target compiles (cfg(unix) and cfg(windows) code alike)
+        shell: bash
+        run: |
+          case "${{ runner.os }}" in
+            Linux)  other=x86_64-pc-windows-msvc ;;
+            *)      other=x86_64-unknown-linux-gnu ;;
+          esac
+          rustup target add "$other"
+          cargo check --workspace --all-targets --target "$other"
 
       - name: No OpenSSL in the dependency graph
         shell: bash
@@ -106,7 +119,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        run: rustup show
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
