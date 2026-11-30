@@ -13,7 +13,7 @@ function Check([string]$Name, [bool]$Ok) {
 try {
     'fake-binary' | Set-Content -LiteralPath (Join-Path $tmp 'src\vault-client.exe') -NoNewline
     Copy-Item -LiteralPath (Join-Path $repo 'deploy\vault.example.yaml') (Join-Path $tmp 'src\vault.example.yaml')
-    Copy-Item -LiteralPath (Join-Path $repo 'integrations\hermes\hcl\*') `
+    Copy-Item -Path (Join-Path $repo 'integrations\hermes\hcl\*') `
         -Destination (Join-Path $tmp 'src\integrations\hermes\hcl') -Recurse -Force
     Compress-Archive -Path (Join-Path $tmp 'src\*') -DestinationPath (Join-Path $tmp 'bundle.zip') -Force
 
