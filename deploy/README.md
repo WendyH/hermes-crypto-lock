@@ -182,7 +182,7 @@ providers:
 
 - Отозвать один хост: заменить `auth_token_hash` или `enabled: false`; hot reload в течение 5 с,
   активные лизы профиля удаляются.
-- Отозвать одну сессию: кнопка «🛑 Отозвать сессию» в Telegram.
+- Отозвать одну сессию: кнопка «🛑 Закрыть доступ» в Telegram.
 - Ротация мастер-ключа: остановить сервис, `hcl-server rekey --old-key-env OLD --new-key-env NEW`,
   запустить с новым `HERMES_MASTER_KEY`.
 - Обновить vault: `vault update --stdin` или `vault set`; работающий сервер подхватит со

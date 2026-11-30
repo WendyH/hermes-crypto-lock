@@ -64,7 +64,7 @@ pub struct SessionStore {
 pub struct LeaseStore {
     /// Ключ — BLAKE3-256 хеш от lease_token ([u8; 32]).
     by_token_hash: dashmap::DashMap<[u8; 32], std::sync::Arc<LeaseRecord>>,
-    /// Индекс по approval_ref для мгновенного отзыва кнопкой «🛑 Отозвать сессию» в Telegram.
+    /// Индекс по approval_ref для мгновенного отзыва кнопкой «🛑 Закрыть доступ» в Telegram.
     by_approval_ref: dashmap::DashMap<[u8; 16], [u8; 32]>,
 }
 
@@ -134,7 +134,7 @@ Vault на этом шаге **не** расшифровывается: ключ
 3. Проверить, что профиль в текущем `ClientRegistry` включён (`enabled == true`), маршрут `{route}` существует в `proxy_routes`, HTTP-метод входит в `allowed_methods`, а `/{path}` (после нормализации без `..`) начинается с `route.path_prefix`. При нарушении — `403 route_not_allowed`.
 4. Применить лимит `proxy_per_minute_per_lease`.
 5. Сформировать целевой URL `route.upstream_url.join(path)` с сохранением query-строки. Удалить заголовки `Authorization`, `X-Hcl-Lease-Token`, `Host` и hop-by-hop заголовки; подставить заголовок `route.inject_header` со значением `route.inject_format`, где `{secret}` заменён на `lease.proxy_secrets[&route.secret_key]`.
-6. Отправить запрос через `upstream_client` и стримить тело ответа (включая SSE `text/event-stream`) обратно клиенту без буферизации всего ответа в памяти. Если во время стриминга владелец нажимает «🛑 Отозвать сессию» в Telegram, `revoked` переключается в `true`, и поток принудительно закрывается.
+6. Отправить запрос через `upstream_client` и стримить тело ответа (включая SSE `text/event-stream`) обратно клиенту без буферизации всего ответа в памяти. Если во время стриминга владелец нажимает «🛑 Закрыть доступ» в Telegram, `revoked` переключается в `true`, и поток принудительно закрывается.
 
 ### Порядок обработки `GET /api/v1/lease/status`
 

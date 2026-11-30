@@ -81,8 +81,8 @@ $lease = ($json | ConvertFrom-Json).access_token   # НЕ печатать
 | Сценарий | Действие | Ожидаемый результат |
 |---|---|---|
 | B1 Approve | перезапустить broker → новая сессия → «✅ Одобрить» | lease/status 200, proxy inject OK, `--secrets` один раз выдаёт `HCL_E2E_DIRECT` |
-| B2 Deny | новая сессия → «⛔ Отклонить» | broker завершается с ошибкой, секретов нет, лог `denied`, Telegram показывает отказ |
-| B3 Revoke | approve → получить token → «🛑 Отозвать сессию» | в течение `lease_check_seconds=10` broker revoked, proxy → 401, `--token` → `lease_expired_or_revoked` |
+| B2 Deny | новая сессия → «⛔ Не пускать» | broker завершается с ошибкой, секретов нет, лог `denied`, Telegram показывает отказ |
+| B3 Revoke | approve → получить token → «🛑 Закрыть доступ» | в течение `lease_check_seconds=10` broker revoked, proxy → 401, `--token` → `lease_expired_or_revoked` |
 | B4 Expiry (опционально) | временно `lease_ttl_seconds: 300` (минимум по валидации `300..=86400`; `60` отклоняется reload'ом), approve, выждать ~5 мин | автоматический отказ; вернуть 3600 |
 
 Фиксировать только префиксы `session`/`approval_ref`; токены и значения секретов не печатать.

@@ -1,25 +1,20 @@
-# Быстрый старт: клиент Hermes Crypto Lock
+# Быстрый старт
 
-Установка занимает две команды: скачать установщик и запустить его. Установщик
-сам спросит недостающие настройки, скачает бинарник, проверит SHA-256, напишет
-`vault.yaml`, включит плагин `hcl` в Hermes и (при правах администратора)
-зарегистрирует broker как службу.
+Установка занимает две команды: скачать установщик и запустить его. Установщик сам спросит недостающие настройки, скачает программу, проверит её подпись, заполнит настройки и включит помощника. Ничего вручную править не нужно.
 
-## Что нужно заранее
+## Что взять у администратора сервера
 
-1. Репозиторий приватный — нужен GitHub-токен с правом `Contents: read`:
-   ```bash
-   export HCL_GITHUB_TOKEN=github_pat_...   # или ghp_...
-   ```
-   Если `gh` не установлен, установщик всё равно сможет скачать релиз: он сам
-   использует этот токен через GitHub API.
-2. От администратора сервера: HTTPS-адрес, `client_id`, токен `hcl_v1_…` и
-   SPKI SHA-256 pin сертификата. При самоподписанном CA ещё и путь к CA-файлу.
-   Как их получить — [deploy/INSTALL.md](deploy/INSTALL.md), раздел «Сервер».
+- **Адрес сервера**, например `https://vault.example.com:9443`.
+- **Имя вашего компьютера в системе** (`client_id`) — как его называет администратор.
+- **Токен** вида `hcl_v1_…` — как пароль, только для программы. При установке ввод скрыт.
+- **Отпечаток сервера** — метка, по которой программа поймёт, что перед ней настоящий сервер, а не подставной.
+- Если сервер использует свой собственный сертификат, ещё и **файл подтверждения** (CA).
+
+Где взять эти значения — [инструкция по установке](deploy/INSTALL.md), раздел про сервер.
 
 ## Windows
 
-Скачайте один файл и запустите его (PowerShell, при желании от администратора):
+Скачайте один файл и запустите его. Достаточно прав обычного пользователя, но лучше от администратора:
 
 ```powershell
 $env:HCL_GITHUB_TOKEN = "github_pat_..."
@@ -27,13 +22,9 @@ gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-client.ps1
 powershell -ExecutionPolicy Bypass -File .\install-client.ps1
 ```
 
-Без `gh` скачайте `install-client.ps1` со страницы
-[Releases](https://github.com/WendyH/hermes-crypto-lock/releases) в браузере и
-запустите последнюю команду.
+Без `gh`: скачайте `install-client.ps1` со страницы [Releases](https://github.com/WendyH/hermes-crypto-lock/releases) в браузере и запустите последнюю команду.
 
-Установщик задаст четыре вопроса (адрес, `client_id`, токен — ввод скрыт, pin),
-спросит про CA и регистрацию broker. Готово: `vault.yaml` уже заполнен, плагин
-`hcl` включён, сокет брокера синхронизирован с кастом Hermes.
+Установщик задаст четыре вопроса (адрес, имя компьютера, токен, отпечаток), спросит про файл подтверждения и про запуск помощника. Готово: настройки уже заполнены, плагин включён.
 
 ## Linux
 
@@ -43,36 +34,32 @@ gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-client.sh
 sudo --preserve-env=HCL_GITHUB_TOKEN bash install-client.sh --broker --user "$USER"
 ```
 
-Мастер задаст те же вопросы. Сокет брокера будет создан как
-`/run/hermes-crypto-lock/broker.sock`; пользователь в `--user` должен совпадать
-с тем, под которым работает Hermes Agent.
+Вопросы те же. Имя в `--user` должно совпадать с тем, под которым работает Hermes.
 
-## Проверка
+## Как проверить, что всё работает
 
-После установки в Telegram придёт запрос одобрения — нажмите «✅ Одобрить»,
-затем проверьте токен:
+1. В Telegram придёт сообщение «Вас просят пустить программу к ключам». Проверьте имя компьютера и нажмите «Одобрить». Если это были не вы — «Не пускать».
+2. Проверьте, что пропуск получен.
 
-```powershell
-# Windows (установка от администратора)
-& "$env:ProgramFiles\HermesCryptoLock\vault-client.exe" --token --route openai `
-  --config "$env:ProgramData\hermes\vault.yaml"
-```
+   Windows:
+   ```powershell
+   & "$env:ProgramFiles\HermesCryptoLock\vault-client.exe" --token --route openai `
+     --config "$env:ProgramData\hermes\vault.yaml"
+   ```
 
-```bash
-# Linux
-vault-client --token --route openai --config /etc/hermes-crypto-lock/vault.yaml
-```
+   Linux:
+   ```bash
+   vault-client --token --route openai --config /etc/hermes-crypto-lock/vault.yaml
+   ```
 
-Вывод — один JSON `{"access_token":"hcl_lease_...","expires_in":...}`. Для
-ручного `curl` берите **поле** `access_token`, а не всю строку (иначе `401`).
-Подробнее — [deploy/INSTALL.md](deploy/INSTALL.md#проверка-после-установки).
-Перезапустите Hermes, чтобы подключить secret-source плагин `hcl`.
+3. В ответе будет одна строка вида `{"access_token":"***","expires_in":28800}`. Это нормально: именно так её читает Hermes. Рядом простым текстом программа напишет: «Готово. Временный пропуск работает ещё 8 ч. Hermes заберёт его сам — вводить ничего не надо». Если вы проверяете вручную через `curl`, берите из строки فقط поле `access_token`, а не всю строку — иначе сервер ответит отказом.
+4. Перезапустите Hermes, чтобы подключить плагин.
 
-## Без вопросов (автоматизация)
+Подробнее — [инструкция по установке](deploy/INSTALL.md#проверка-после-установки).
 
-Передайте значения параметрами или через переменные окружения — мастер будет
-пропущен. Токен лучше передавать через env, чтобы он не попадал в список
-процессов.
+## Если вы настраиваете много компьютеров
+
+Передайте значения сразу, без вопросов. Токен лучше передавать через переменную окружения, чтобы он не светился в списке процессов.
 
 ```powershell
 $env:HCL_SERVER_URL='https://vault.example.com:9443'
@@ -87,14 +74,11 @@ sudo --preserve-env=HCL_GITHUB_TOKEN,HCL_SERVER_URL,HCL_CLIENT_ID,HCL_AUTH_TOKEN
   bash install-client.sh --broker --user "$USER" --no-prompt
 ```
 
-Поддерживаются `HCL_SERVER_URL`, `HCL_CLIENT_ID`, `HCL_AUTH_TOKEN`, `HCL_PIN`,
-`HCL_CA_FILE`, `HCL_BROKER_SOCKET` и те же имена в виде параметров
-(`--server-url`, `--client-id`, `--auth-token`, `--pin`, `--ca-file`, `--socket`
-для Linux; `-ServerUrl`, `-ClientId`, `-AuthToken`, `-Pin`, `-CaFile`,
-`-BrokerSocket` для Windows).
+Можно использовать `HCL_SERVER_URL`, `HCL_CLIENT_ID`, `HCL_AUTH_TOKEN`, `HCL_PIN`, `HCL_CA_FILE`, `HCL_BROKER_SOCKET` или те же имена параметрами (`--server-url`, `--client-id`, `--auth-token`, `--pin`, `--ca-file`, `--socket` в Linux; `-ServerUrl`, `-ClientId`, `-AuthToken`, `-Pin`, `-CaFile`, `-BrokerSocket` в Windows).
 
 ## Что дальше
 
-- [deploy/INSTALL.md](deploy/INSTALL.md) — сервер, TLS/пиннинг, vault, обновление, удаление.
-- [README.md](README.md) — архитектура и карта спеков.
-- [scripts/e2e_smoke.ps1](scripts/e2e_smoke.ps1) — автоматическая проверка живого лиза и proxy (только коды и boolean'ы).
+- [Инструкция по установке и настройке](deploy/INSTALL.md) — сервер, сертификаты, обновление, удаление.
+- [Словарь терминов](docs/GLOSSARY.md) — если в документах встретилось непонятное слово.
+- [Как всё устроено, для инженеров](docs/FOR-ENGINEERS.md).
+- [Проверка живого доступа](scripts/e2e_smoke.ps1) — только для настраивающего.

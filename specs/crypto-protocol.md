@@ -79,11 +79,11 @@ sequenceDiagram
     C->>S: POST /session/init {client_id, auth_token, pk_c}
     S->>S: BLAKE3 verify, read HCL1 header, session pending
     S->>T: request approval (direct_count, proxy_count)
-    T->>O: сообщение + кнопки [Одобрить / Отклонить]
+    T->>O: сообщение + кнопки [Одобрить / Не пускать]
     O->>T: «Одобрить»
     T->>S: approval_ref → approved
     S->>S: issue lease_token + encrypt envelope под KEK → zeroize plaintext
-    T->>O: «🟢 Активна» + кнопка [🛑 Отозвать сессию]
+    T->>O: «Доступ открыт» + кнопка [🛑 Закрыть доступ]
     loop пока pending
         C->>S: GET /session/status/{id}
         S-->>C: state=pending
@@ -231,7 +231,7 @@ var  client_id                       // UTF-8, без завершающего �
 
 - Переход выполняется под мьютексом записи сессии, сравнением текущего состояния и записью (CAS). Первый победивший переход фиксирует исход; всё, что пришло позже, получает отказ.
 - При переходе `pending → approved` сервер один раз формирует `EncryptedEnvelope`, зануляет `sk_s` и открытый текст и кэширует только зашифрованный конверт. Переход `approved → consumed` происходит по `POST /api/v1/session/{id}/ack` от клиента (или в `expired` по `expires_at`), после чего конверт удаляется, а последующие запросы статуса получают `410 session_closed`. Это устраняет потерю уже одобренной выдачи при обрыве соединения на чтении ответа.
-- Жизненный цикл прокси-лиза (`LeaseRecord` в `LeaseStore`) отделён от короткоживущей сессии рукопожатия: после `consumed` сессии сам `lease_token` продолжает работать до `lease_expires_at` либо до нажатия кнопки «🛑 Отозвать сессию» в Telegram (`Revoke`).
+- Жизненный цикл прокси-лиза (`LeaseRecord` в `LeaseStore`) отделён от короткоживущей сессии рукопожатия: после `consumed` сессии сам `lease_token` продолжает работать до `lease_expires_at` либо до нажатия кнопки «🛑 Закрыть доступ» в Telegram (`Revoke`).
 - Sweeper проверяет `expires_at` раз в секунду. Если `now >= expires_at` и состояние `pending`/`approved`, сессия становится `expired`, `sk_s`, `payload` и `approval_ref` зануляются.
 - `cancelled` неотличим от `expired` для внешнего наблюдателя: оба отдают `200` с `state: expired | cancelled`, и в обоих случаях payload отсутствует.
 

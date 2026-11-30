@@ -354,13 +354,13 @@ fn approve_keyboard(approval_ref: &ApprovalRef) -> InlineKeyboardMarkup {
             "✅ Одобрить",
             callback_data(CALLBACK_APPROVE, approval_ref),
         ),
-        InlineKeyboardButton::callback("⛔ Отклонить", callback_data(CALLBACK_DENY, approval_ref)),
+        InlineKeyboardButton::callback("⛔ Не пускать", callback_data(CALLBACK_DENY, approval_ref)),
     ]])
 }
 
 fn revoke_keyboard(approval_ref: &ApprovalRef) -> InlineKeyboardMarkup {
     InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
-        "🛑 Отозвать сессию (Revoke)",
+        "🛑 Закрыть доступ",
         callback_data(CALLBACK_REVOKE, approval_ref),
     )]])
 }

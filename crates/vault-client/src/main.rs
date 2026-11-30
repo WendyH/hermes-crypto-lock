@@ -68,6 +68,7 @@ async fn deliver(config: &ClientConfig) -> Result<(), ClientError> {
         session::acquire(&api, &config.client_id, config.timeout_ms, &mut shutdown).await?;
     output::emit(acquired.output)?;
     let _ = api.ack(&acquired.session_id.encode()).await;
+    report("Готово. Ключи получены, программа подтвердила получение. Управлять доступом можно в Telegram.");
     Ok(())
 }
 
@@ -121,6 +122,12 @@ async fn print_token(config: &ClientConfig, route: &str) -> Result<(), ClientErr
     };
     let result = output::emit_serialized(&output);
     output.access_token.zeroize();
+    if result.is_ok() {
+        report(&format!(
+            "Готово. Временный пропуск работает ещё {}. Hermes заберёт его сам — вводить ничего не надо.",
+            duration_text(response.expires_in)
+        ));
+    }
     result
 }
 
@@ -137,6 +144,9 @@ async fn print_secrets(config: &ClientConfig) -> Result<(), ClientError> {
     let result = output::emit_serialized(&secrets);
     for value in secrets.values_mut() {
         value.zeroize();
+    }
+    if result.is_ok() {
+        report("Готово. Пароли выданы один раз. Если понадобятся снова — одобрите новый запрос в Telegram.");
     }
     result
 }
@@ -198,6 +208,29 @@ fn broker_config(config: &ClientConfig) -> Result<&BrokerConfig, ClientError> {
     config.broker.as_ref().ok_or_else(|| {
         ClientError::Config("the config has no `broker` section; see `broker.socket`".into())
     })
+}
+
+fn count_word(count: u64, one: &str, few: &str, many: &str) -> String {
+    let word = match count % 100 {
+        11..=14 => many,
+        _ => match count % 10 {
+            1 => one,
+            2..=4 => few,
+            _ => many,
+        },
+    };
+    format!("{count} {word}")
+}
+
+/// Plain-language duration for the human note on stderr.
+fn duration_text(seconds: u64) -> String {
+    if seconds >= 3600 && seconds % 3600 == 0 {
+        count_word(seconds / 3600, "час", "часа", "часов")
+    } else if seconds >= 60 && seconds % 60 == 0 {
+        count_word(seconds / 60, "минуту", "минуты", "минут")
+    } else {
+        count_word(seconds, "секунду", "секунды", "секунд")
+    }
 }
 
 fn report(message: &str) {

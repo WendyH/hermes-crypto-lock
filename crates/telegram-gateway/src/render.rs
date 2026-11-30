@@ -26,7 +26,7 @@ pub fn sanitize(value: &str, max: usize) -> String {
     escape(&cleaned)
 }
 
-fn plural_ru(count: u16, one: &str, few: &str, many: &str) -> String {
+fn plural_ru(count: u32, one: &str, few: &str, many: &str) -> String {
     let word = match count % 100 {
         11..=14 => many,
         _ => match count % 10 {
@@ -38,13 +38,14 @@ fn plural_ru(count: u16, one: &str, few: &str, many: &str) -> String {
     format!("{count} {word}")
 }
 
-pub fn ttl_text(seconds: u32) -> String {
-    if seconds % 3600 == 0 {
-        format!("{} ч", seconds / 3600)
-    } else if seconds >= 60 {
-        format!("{} мин", seconds / 60)
+/// Human wording for a duration. Messages for people say "8 часов", not "TTL 8 ч".
+fn duration_text(seconds: u32) -> String {
+    if seconds >= 3600 && seconds % 3600 == 0 {
+        plural_ru(seconds / 3600, "час", "часа", "часов")
+    } else if seconds >= 60 && seconds % 60 == 0 {
+        plural_ru(seconds / 60, "минуту", "минуты", "минут")
     } else {
-        format!("{seconds} с")
+        plural_ru(seconds, "секунду", "секунды", "секунд")
     }
 }
 
@@ -95,29 +96,49 @@ pub fn request_text(view: &RequestView<'_>, now: SystemTime) -> String {
         })
         .unwrap_or_else(|| "<i>не указана</i>".to_string());
 
-    let mut issue = format!(
-        "{} proxy · {} direct",
-        plural_ru(view.proxy_route_count, "маршрут", "маршрута", "маршрутов"),
-        plural_ru(view.direct_secret_count, "секрет", "секрета", "секретов")
-    );
+    let mut wants = Vec::new();
     if view.proxy_route_count > 0 {
-        issue.push_str(&format!(" (TTL {})", ttl_text(view.lease_ttl_seconds)));
+        wants.push(format!(
+            "подключиться к {}",
+            plural_ru(
+                u32::from(view.proxy_route_count),
+                "сервису",
+                "сервисам",
+                "сервисам"
+            )
+        ));
     }
+    if view.direct_secret_count > 0 {
+        wants.push(format!(
+            "прочитать {}",
+            plural_ru(
+                u32::from(view.direct_secret_count),
+                "пароль",
+                "пароля",
+                "паролей"
+            )
+        ));
+    }
+    let wants = if wants.is_empty() {
+        "ничего не запрошено".to_string()
+    } else {
+        wants.join(" и ")
+    };
 
+    // Only the owner's judgment matters here: give the device name and address
+    // (so a foreign request is obvious), never the secret values or IT jargon.
     format!(
-        "🔐 <b>Запрос секрета</b>\n\n\
-         Тенант: <code>{}</code>\n\
-         Хост: {host} · {platform}\n\
-         IP: <code>{}</code>\n\
-         Выдача: {issue}\n\
-         Сессия: <code>{}</code>\n\
-         Создана: {}\n\
-         Истекает: {}",
-        sanitize(view.client_id, 64),
-        view.peer_ip,
+        "🔐 <b>Вас просят пустить программу к ключам</b>\n\n\
+         Компьютер: {host} ({platform}), адрес <code>{}</code>.\n\
+         Хочет: {wants}.\n\
+         На сколько: на {}, до {}.\n\n\
+         Если это были не вы — нажмите «Не пускать».\n\n\
+         <i>Для поддержки: запрос <code>{}</code>, создан {}.</i>",
+        sanitize(&view.peer_ip.to_string(), 64),
+        duration_text(view.lease_ttl_seconds),
+        time_text(view.expires_at, now),
         sanitize(view.session_id, 8),
         time_text(view.requested_at, now),
-        time_text(view.expires_at, now),
     )
 }
 
@@ -132,42 +153,31 @@ pub fn outcome_line(outcome: Outcome, username: Option<&str>, now: SystemTime) -
     let line = match outcome {
         Outcome::Approved {
             approver,
-            decided_at,
             lease_expires_at,
+            ..
         } => {
             let who = approver_text(username, approver);
             match lease_expires_at {
                 Some(lease) => format!(
-                    "🟢 Активна (одобрил {who} · {}, прокси до {})",
-                    time_text(decided_at, now),
+                    "🟢 Доступ открыт до {}. Одобрил {who}.",
                     time_text(lease, now)
                 ),
-                None => format!("✅ Одобрено: {who} · {}", time_text(decided_at, now)),
+                None => format!("✅ Готово. Пароли выданы, одобрил {who}."),
             }
         }
-        Outcome::Denied {
-            approver,
-            decided_at,
-        } => format!(
-            "⛔ Отклонено: {} · {}",
-            approver_text(username, approver),
-            time_text(decided_at, now)
-        ),
-        Outcome::Revoked {
-            approver,
-            decided_at,
-        } => format!(
-            "🛑 Сессия отозвана: {} · {}",
-            approver_text(username, approver),
-            time_text(decided_at, now)
-        ),
-        Outcome::LeaseExpired => "⌛ Сессия прокси истекла".to_string(),
-        Outcome::Expired => "⌛ Истекло".to_string(),
-        Outcome::Cancelled => "Отменено клиентом".to_string(),
+        Outcome::Denied { approver, .. } => {
+            format!("⛔ Не пустили: {}.", approver_text(username, approver))
+        }
+        Outcome::Revoked { approver, .. } => {
+            format!("🛑 Доступ закрыт: {}.", approver_text(username, approver))
+        }
+        Outcome::LeaseExpired => "⌛ Время доступа вышло.".to_string(),
+        Outcome::Expired => "⌛ Запрос устарел.".to_string(),
+        Outcome::Cancelled => "Отменено программой.".to_string(),
         Outcome::Withdrawn(reason) => match reason {
-            WithdrawReason::ShuttingDown => "Сервис перезапускается".to_string(),
-            WithdrawReason::ProfileRemoved => "Профиль удалён".to_string(),
-            WithdrawReason::SessionCancelled => "Отменено клиентом".to_string(),
+            WithdrawReason::ShuttingDown => "Сервер перезапускается.".to_string(),
+            WithdrawReason::ProfileRemoved => "Настройки удалены.".to_string(),
+            WithdrawReason::SessionCancelled => "Отменено программой.".to_string(),
         },
     };
     Some(line)
@@ -238,10 +248,13 @@ mod tests {
         );
         assert!(text.contains("&lt;script&gt;"));
         assert!(!text.contains("<script>"));
-        assert!(text.contains("1 секрет"));
-        assert!(text.contains("2 маршрута"));
-        assert!(text.contains("TTL 8 ч"));
-        assert!(text.contains("Сессия: <code>7f2a91c4</code>"));
+        assert!(text.contains("1 пароль"));
+        assert!(text.contains("2 сервисам"));
+        assert!(text.contains("на 8 часов"));
+        assert!(text.contains("запрос <code>7f2a91c4</code>"));
+        for jargon in ["Тенант", "tenant", "TTL", "proxy", "direct", "Сессия:"] {
+            assert!(!text.contains(jargon), "message must not say `{jargon}`");
+        }
     }
 
     /// The approval message is the one place a tenant's metadata reaches a human
@@ -265,8 +278,8 @@ mod tests {
             now(),
         );
         // Counts and routing are visible; identifiers and annotation are not.
-        assert!(text.contains("3 секрета"));
-        assert!(text.contains("1 маршрут"));
+        assert!(text.contains("3 пароля"));
+        assert!(text.contains("1 сервису"));
         for forbidden in [
             "ANTHROPIC_API_KEY",
             "OPENAI_API_KEY",
@@ -274,6 +287,10 @@ mod tests {
             "hcl_lease_",
             "auth_token",
             "password",
+            "tenant",
+            "TTL",
+            "proxy",
+            "direct",
         ] {
             assert!(
                 !text.contains(forbidden),
@@ -283,6 +300,30 @@ mod tests {
         // The session id is truncated, never printed whole.
         assert!(text.contains("7f2a91c4"));
         assert!(!text.contains("7f2a91c4deadbeef"));
+    }
+
+    #[test]
+    fn outcome_lines_use_everyday_words() {
+        let approved = outcome_line(
+            Outcome::Approved {
+                approver: 11,
+                decided_at: now(),
+                lease_expires_at: Some(now() + Duration::from_secs(3600)),
+            },
+            Some("owner"),
+            now(),
+        )
+        .unwrap();
+        assert!(approved.contains("Доступ открыт до 13:01:03 UTC"));
+        assert!(!approved.contains("прокси"));
+
+        for (outcome, expected) in [
+            (Outcome::LeaseExpired, "⌛ Время доступа вышло."),
+            (Outcome::Expired, "⌛ Запрос устарел."),
+            (Outcome::Cancelled, "Отменено программой."),
+        ] {
+            assert_eq!(outcome_line(outcome, None, now()).unwrap(), expected);
+        }
     }
 
     #[test]

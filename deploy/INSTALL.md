@@ -1,8 +1,10 @@
 # Установка Hermes Crypto Lock
 
-Пошаговая инструкция для релизов с GitHub. Эксплуатационный runbook (ротация,
-отзыв, типовые ошибки) — в [`README.md`](README.md), требования и модель угроз —
-в [`../goal-and-requirements.md`](../goal-and-requirements.md).
+Пошаговая инструкция для релизов с GitHub. Для человека, который просто нажимает кнопки, есть [быстрый старт](../QUICKSTART.md). Эксплуатационный
+runbook (ротация, отзыв, типовые ошибки) — в
+[`README.md`](../README.md), устройство и модель угроз — в
+[`docs/FOR-ENGINEERS.md`](../docs/FOR-ENGINEERS.md), требования — в
+[`../goal-and-requirements.md`](../goal-and-requirements.md).
 
 ## Что в релизе
 
@@ -375,21 +377,20 @@ Secret-source плагин для `direct`-секретов: скопируйт�
 
 ## Проверка после установки
 
-1. `curl -s https://<server>/api/v1/health` → `{"status":"ok"}`.
-2. `hcl-server check` → код `0`.
-3. `vault-client` (одноразово) → ровно один JSON в `stdout`, в Telegram пришёл
-   запрос.
-4. «Одобрить» → клиент завершился `0`; «Отклонить» → код `6`.
-5. `curl -H "Authorization: Bearer <access_token>" https://<server>/proxy/<route>/...`
-   → ответ внешнего API; после «🛑 Отозвать сессию» — `401 lease_expired_or_revoked`.
-6. `vault-client --token ...` при живом broker → `{"access_token":...,"expires_in":...}`
-   (весь JSON, как требует `key_cmd`). Для ручного `curl` извлеките **поле**:
+Сначала смотрите, что видно человеку: в Telegram придёт сообщение «Вас просят пустить программу к ключам» с именем компьютера, адресом и кнопками «Одобрить» / «Не пускать». Нажмите «Одобрить» — и рядом простым текстом появится «Готово…». Только после этого проверяйте технические детали:
+
+1. `curl -s https://<server>/api/v1/health` → `{"status":"ok"}` (сервер отвечает).
+2. `hcl-server check` → код `0` (настройки в порядке).
+3. `vault-client` (одноразово) → ровно один JSON в `stdout`, в Telegram пришёл запрос. Это нормально: эту строку читает Hermes, человеку рядом выводится обычное «Готово».
+4. «Одобрить» → клиент завершился `0`; «Не пускать» → код `6`.
+5. `curl -H "Authorization: Bearer ***" https://<server>/proxy/<route>/...` → ответ сервиса в интернете; после нажатия «🛑 Закрыть доступ» — `401 lease_expired_or_revoked` (старый пропуск больше не работает).
+6. `vault-client --token --route openai --config vault.yaml` при живом помощнике → `{"access_token":...,"expires_in":...}` (весь JSON, как требует `key_cmd`). Для ручного `curl` извлеките **поле** `access_token`, а не всю строку:
    ```bash
    lease=$(vault-client --token --route openai --config /etc/hermes-crypto-lock/vault.yaml \
      | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
    curl -H "x-hcl-lease-token: $lease" https://<server>/api/v1/lease/status
    ```
-   Подстановка всей строки вывода вместо поля даёт `401 lease_expired_or_revoked`.
+   Подстановка всей строки вместо поля даёт `401 lease_expired_or_revoked`.
    Настоящий `access_token` имеет префикс `hcl_lease_` и длину 53.
 
 ## Типовые проблемы
