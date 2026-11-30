@@ -2,8 +2,9 @@
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
+use getrandom::SysRng;
 use hkdf::Hkdf;
-use rand_core::{OsRng, RngCore};
+use rand_core::{Rng, UnwrapErr};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use x25519_dalek::{EphemeralSecret, PublicKey, SharedSecret, StaticSecret};
@@ -91,13 +92,13 @@ pub fn derive_vault_key(
 }
 
 pub fn static_keypair() -> (StaticSecret, [u8; 32]) {
-    let secret = StaticSecret::random_from_rng(OsRng);
+    let secret = StaticSecret::random_from_rng(&mut UnwrapErr(SysRng));
     let public = PublicKey::from(&secret);
     (secret, public.to_bytes())
 }
 
 pub fn ephemeral_keypair() -> (EphemeralSecret, [u8; 32]) {
-    let secret = EphemeralSecret::random_from_rng(OsRng);
+    let secret = EphemeralSecret::random_from_rng(&mut UnwrapErr(SysRng));
     let public = PublicKey::from(&secret);
     (secret, public.to_bytes())
 }
@@ -130,7 +131,7 @@ pub fn encrypt_envelope(
     aad: &[u8],
 ) -> Result<EncryptedEnvelope, CryptoError> {
     let mut nonce = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce);
+    UnwrapErr(SysRng).fill_bytes(&mut nonce);
     encrypt_envelope_with_nonce(kek, plaintext, aad, &nonce)
 }
 

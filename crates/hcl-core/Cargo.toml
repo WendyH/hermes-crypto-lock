@@ -13,6 +13,7 @@ blake3.workspace = true
 chrono.workspace = true
 hkdf.workspace = true
 rand_core.workspace = true
+getrandom.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -22,7 +22,8 @@ use std::path::Path;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use chrono::{DateTime, Utc};
-use rand_core::{OsRng, RngCore};
+use getrandom::SysRng;
+use rand_core::{Rng, UnwrapErr};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -310,13 +311,13 @@ pub fn seal_vault(
 
 pub fn fresh_salt() -> [u8; 16] {
     let mut salt = [0u8; 16];
-    OsRng.fill_bytes(&mut salt);
+    UnwrapErr(SysRng).fill_bytes(&mut salt);
     salt
 }
 
 pub fn fresh_nonce() -> [u8; 12] {
     let mut nonce = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce);
+    UnwrapErr(SysRng).fill_bytes(&mut nonce);
     nonce
 }
 
@@ -330,7 +331,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
     })?;
     fs::create_dir_all(dir)?;
     let mut suffix = [0u8; 8];
-    OsRng.fill_bytes(&mut suffix);
+    UnwrapErr(SysRng).fill_bytes(&mut suffix);
     let temp = dir.join(format!(
         ".{}.tmp-{}",
         path.file_name().and_then(|n| n.to_str()).unwrap_or("vault"),

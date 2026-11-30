@@ -47,11 +47,11 @@ secrets:
 '@
 $updated = Set-HermesHclSocket -Yaml $config -Socket '\\.\pipe\hcl-e2e-win01'
 Assert-Equal 'existing plugin socket is synced' `
-    "    socket: '\\.\pipe\hcl-e2e-win01'" (@($updated -split "`n") | Where-Object { $_ -match 'socket:' })
+    "    socket: '\\.\pipe\hcl-e2e-win01'" (@($updated -split '\r?\n') | Where-Object { $_ -match 'socket:' })
 Assert-Equal 'enabled flag is preserved' `
-    '    enabled: true' (@($updated -split "`n") | Where-Object { $_ -match 'enabled: true' })
+    '    enabled: true' (@($updated -split '\r?\n') | Where-Object { $_ -match 'enabled: true' })
 Assert-Equal 'unrelated hcl keys are preserved' `
-    '    extra_key: keep-me' (@($updated -split "`n") | Where-Object { $_ -match 'extra_key' })
+    '    extra_key: keep-me' (@($updated -split '\r?\n') | Where-Object { $_ -match 'extra_key' })
 
 $noSocket = @'
 secrets:
@@ -62,8 +62,8 @@ other:
 '@
 $inserted = Set-HermesHclSocket -Yaml $noSocket -Socket '\\.\pipe\hcl-e2e-win01'
 Assert-Equal 'missing plugin socket is inserted' `
-    "    socket: '\\.\pipe\hcl-e2e-win01'" (@($inserted -split "`n") | Where-Object { $_ -match 'socket:' } | Select-Object -First 1)
+    "    socket: '\\.\pipe\hcl-e2e-win01'" (@($inserted -split '\r?\n') | Where-Object { $_ -match 'socket:' } | Select-Object -First 1)
 Assert-Equal 'sibling section socket is untouched' `
-    "  socket: 'untouched'" (@($inserted -split "`n") | Where-Object { $_ -match 'socket:' } | Select-Object -Last 1)
+    "  socket: 'untouched'" (@($inserted -split '\r?\n') | Where-Object { $_ -match 'socket:' } | Select-Object -Last 1)
 
 Write-Host 'installer helper tests: ok'

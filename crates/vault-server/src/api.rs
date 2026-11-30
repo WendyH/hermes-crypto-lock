@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{Duration as ChronoDuration, Utc};
+use getrandom::SysRng;
 use hcl_core::crypto::{diffie_hellman_static, static_keypair, CryptoError};
 use hcl_core::ids::SessionId;
 use hcl_core::token::hash_lease_token;
@@ -24,7 +25,7 @@ use hcl_core::wire::{
     KdfParams, LeaseStatusResponse, SessionInitRequest, SessionInitResponse, SessionStatusResponse,
     AEAD_AES_256_GCM, APPROVAL_TELEGRAM, KDF_HKDF_SHA256,
 };
-use rand_core::{OsRng, RngCore};
+use rand_core::{Rng, UnwrapErr};
 use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::Mutex as AsyncMutex;
 use tower::limit::ConcurrencyLimitLayer;
@@ -304,7 +305,7 @@ async fn init_session(
     let now = Utc::now();
     let expires_at = now + ChronoDuration::seconds(profile.session_ttl_seconds as i64);
     let mut kdf_salt = [0u8; 32];
-    OsRng.fill_bytes(&mut kdf_salt);
+    UnwrapErr(SysRng).fill_bytes(&mut kdf_salt);
     let session_id = SessionId::generate();
     let approval_ref = hcl_core::ids::ApprovalRef::generate();
     let record = SessionRecord {

@@ -160,12 +160,13 @@ zeroize = { version = "1.8", features = ["zeroize_derive"] }
 secrecy = { version = "0.10", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+x25519-dalek = { version = "3", features = ["static_secrets", "zeroize"] }
 hkdf = "0.12"
 sha2 = "0.10"
 aes-gcm = "0.10"
 subtle = "2"
-rand_core = { version = "0.6", features = ["getrandom"] }
+rand_core = "0.10"
+getrandom = { version = "0.4", features = ["sys_rng"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json"] }
 rustls = "0.23"
 rustls-pki-types = "1"

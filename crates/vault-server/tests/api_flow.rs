@@ -187,7 +187,7 @@ fn status_request(fixture: &Fixture, session_id: &str) -> Request<Body> {
 }
 
 fn client_key() -> (StaticSecret, [u8; 32]) {
-    let secret = StaticSecret::random_from_rng(rand_core::OsRng);
+    let secret = StaticSecret::random_from_rng(&mut rand_core::UnwrapErr(getrandom::SysRng));
     let public = PublicKey::from(&secret);
     (secret, public.to_bytes())
 }

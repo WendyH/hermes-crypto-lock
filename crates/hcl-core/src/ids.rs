@@ -3,7 +3,8 @@
 use std::fmt;
 use std::str::FromStr;
 
-use rand_core::{OsRng, RngCore};
+use getrandom::SysRng;
+use rand_core::{Rng, UnwrapErr};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -91,7 +92,7 @@ macro_rules! byte_id {
         impl $name {
             pub fn generate() -> Self {
                 let mut bytes = [0u8; $len];
-                OsRng.fill_bytes(&mut bytes);
+                UnwrapErr(SysRng).fill_bytes(&mut bytes);
                 Self(bytes)
             }
 

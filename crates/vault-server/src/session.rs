@@ -316,7 +316,8 @@ pub struct EnvelopeSecrets {
 mod tests {
     use super::*;
     use chrono::Duration as ChronoDuration;
-    use rand_core::OsRng;
+    use getrandom::SysRng;
+    use rand_core::UnwrapErr;
 
     fn record(client_id: &ClientId, state: SessionState, ttl_seconds: i64) -> SessionRecord {
         let now = Utc::now();
@@ -326,7 +327,7 @@ mod tests {
             state,
             build_gate: Arc::new(tokio::sync::Mutex::new(())),
             pk_c: [1u8; 32],
-            sk_s: Some(StaticSecret::random_from_rng(OsRng)),
+            sk_s: Some(StaticSecret::random_from_rng(&mut UnwrapErr(SysRng))),
             pk_s: [2u8; 32],
             kdf_salt: [3u8; 32],
             approval_ref: ApprovalRef::generate(),

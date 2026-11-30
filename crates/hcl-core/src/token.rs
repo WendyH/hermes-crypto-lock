@@ -5,7 +5,8 @@
 //! guessing as well as a slow KDF would, without giving an attacker a CPU/RAM
 //! amplification primitive on the status/poll path.
 
-use rand_core::{OsRng, RngCore};
+use getrandom::SysRng;
+use rand_core::{Rng, UnwrapErr};
 use subtle::ConstantTimeEq;
 
 use crate::base64url;
@@ -97,7 +98,7 @@ pub fn hash_lease_token(token: &str) -> [u8; 32] {
 
 fn random_token(prefix: &str) -> String {
     let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
+    UnwrapErr(SysRng).fill_bytes(&mut bytes);
     let mut out = String::with_capacity(prefix.len() + 43);
     out.push_str(prefix);
     out.push_str(&base64url::encode(&bytes));

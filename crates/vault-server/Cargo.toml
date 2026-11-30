@@ -34,6 +34,7 @@ http.workspace = true
 http-body-util.workspace = true
 ipnet.workspace = true
 rand_core.workspace = true
+getrandom.workspace = true
 reqwest.workspace = true
 rpassword.workspace = true
 rustls.workspace = true
