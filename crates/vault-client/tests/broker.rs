@@ -225,6 +225,35 @@ async fn a_revoked_lease_stops_issuing_tokens() {
 }
 
 #[tokio::test]
+async fn revocation_automatically_requests_a_new_approval() {
+    let harness = harness(vec![
+        payload("hcl_lease_first", "old", ChronoDuration::minutes(10)),
+        payload("hcl_lease_second", "new", ChronoDuration::minutes(60)),
+    ])
+    .await;
+
+    harness.state.mark_revoked();
+
+    let mut healthy = false;
+    for _ in 0..50 {
+        let health = request(&harness, "GET /health?v=1").await;
+        if health["ok"] == true && health["revoked"] == false {
+            healthy = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        healthy,
+        "revocation must trigger a new approval request without manual renew"
+    );
+    assert_eq!(
+        request(&harness, "GET /token?route=openai&v=1").await["access_token"],
+        "hcl_lease_second"
+    );
+}
+
+#[tokio::test]
 async fn renew_swaps_the_lease_without_restarting_clients() {
     let harness = harness(vec![
         payload("hcl_lease_first", "old", ChronoDuration::minutes(10)),

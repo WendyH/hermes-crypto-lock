@@ -16,7 +16,7 @@ use hcl_config::{BrokerConfig, ClientConfig};
 use hcl_core::ids::ClientId;
 use hcl_core::payload::{ClientOutput, ProxyLease};
 use hcl_core::wire::LeaseStatusResponse;
-use tokio::sync::{watch, Mutex, RwLock};
+use tokio::sync::{watch, Mutex, Notify, RwLock};
 use tracing::{debug, info, warn};
 use zeroize::Zeroize;
 
@@ -106,9 +106,13 @@ pub struct BrokerState {
     lease: RwLock<Option<LeaseView>>,
     direct: Mutex<BTreeMap<String, String>>,
     renew: Mutex<()>,
+    renew_notify: Notify,
     last_renew_attempt: Mutex<Option<Instant>>,
     revoked: AtomicBool,
     expiring: AtomicBool,
+    /// Set when the approver explicitly denied a renewal: further local token
+    /// requests must not spam Telegram. Reset by `install()` or an explicit renew.
+    denied: AtomicBool,
 }
 
 impl BrokerState {
@@ -124,9 +128,11 @@ impl BrokerState {
             lease: RwLock::new(None),
             direct: Mutex::new(BTreeMap::new()),
             renew: Mutex::new(()),
+            renew_notify: Notify::new(),
             last_renew_attempt: Mutex::new(None),
             revoked: AtomicBool::new(false),
             expiring: AtomicBool::new(false),
+            denied: AtomicBool::new(false),
         }
     }
 
@@ -200,6 +206,7 @@ impl BrokerState {
         *self.lease.write().await = Some(view);
         self.revoked.store(false, Ordering::Release);
         self.expiring.store(false, Ordering::Release);
+        self.denied.store(false, Ordering::Release);
     }
 
     async fn handle(&self, mut connection: ipc::Connection) -> io::Result<()> {
@@ -279,15 +286,15 @@ impl BrokerState {
 
     pub async fn token(&self, route: &str) -> Result<TokenResponse, ipc::ErrorResponse> {
         if self.revoked.load(Ordering::Acquire) {
-            return Err(lease_error());
+            return Err(self.lease_unavailable("revoked token request"));
         }
         let lease = self.lease.read().await;
         let Some(view) = lease.as_ref() else {
-            return Err(lease_error());
+            return Err(self.lease_unavailable("token request without a lease"));
         };
         let now = Utc::now();
         if view.is_expired(now) {
-            return Err(lease_error());
+            return Err(self.lease_unavailable("expired token request"));
         }
         let Some(grant) = view.proxies.get(route) else {
             return Err(ipc::ErrorResponse::new(
@@ -308,7 +315,7 @@ impl BrokerState {
 
     pub async fn take_secrets(&self) -> Result<SecretsResponse, ipc::ErrorResponse> {
         if self.revoked.load(Ordering::Acquire) {
-            return Err(lease_error());
+            return Err(self.lease_unavailable("revoked secret request"));
         }
         let active = {
             let lease = self.lease.read().await;
@@ -318,7 +325,7 @@ impl BrokerState {
                 .unwrap_or(false)
         };
         if !active {
-            return Err(lease_error());
+            return Err(self.lease_unavailable("secret request without an active lease"));
         }
         let mut guard = self.direct.lock().await;
         Ok(SecretsResponse {
@@ -362,6 +369,7 @@ impl BrokerState {
     /// Renewal is a new human decision: the broker only automates the request.
     pub async fn renew(&self) -> Result<(), ClientError> {
         let _guard = self.renew.lock().await;
+        self.denied.store(false, Ordering::Release);
         info!("starting a renewal session");
         let output = self.source.acquire().await?;
         self.install(output).await;
@@ -388,11 +396,66 @@ impl BrokerState {
             .map(|grant| grant.lease_token.clone())
     }
 
-    /// Marks the lease unusable locally: `--token` fails until a renewal
-    /// installs a new lease. Called by the status poller and by tests.
+    /// Marks the lease unusable locally and asks the renewal loop to start a
+    /// new approval cycle. `--token` keeps failing until a new lease is
+    /// installed, so no stale token is ever handed to the agent.
     pub fn mark_revoked(&self) {
         if !self.revoked.swap(true, Ordering::AcqRel) {
             warn!("lease was revoked or expired on the server; the broker stops issuing tokens");
+            self.request_renewal("lease revoked on the server");
+        }
+    }
+
+    /// Wake the renewal loop. This never mints a token by itself: a human still
+    /// has to press Approve in Telegram for the new session.
+    fn request_renewal(&self, reason: &str) {
+        if self.denied.load(Ordering::Acquire) {
+            debug!(
+                reason = reason,
+                "renewal suppressed after an explicit denial"
+            );
+            return;
+        }
+        info!(reason = reason, "requesting a new approval in Telegram");
+        self.renew_notify.notify_one();
+    }
+
+    fn lease_unavailable(&self, reason: &str) -> ipc::ErrorResponse {
+        self.request_renewal(reason);
+        lease_error()
+    }
+
+    /// Throttled renewal. `RENEW_RETRY` bounds how often a revoked or
+    /// unauthorized request can generate approval messages in Telegram.
+    async fn try_auto_renew(&self, reason: &str) -> bool {
+        {
+            let mut last = self.last_renew_attempt.lock().await;
+            if last
+                .map(|attempt| attempt.elapsed() < RENEW_RETRY)
+                .unwrap_or(false)
+            {
+                return false;
+            }
+            *last = Some(Instant::now());
+        }
+        info!(
+            reason = reason,
+            "auto-renewing: sending a new approval request"
+        );
+        match self.renew().await {
+            Ok(()) => {
+                info!("lease replaced after {}", reason);
+                true
+            }
+            Err(ClientError::Denied) => {
+                self.denied.store(true, Ordering::Release);
+                warn!("renewal denied by the approver; no further automatic requests");
+                false
+            }
+            Err(err) => {
+                warn!(error = %err, reason = reason, "auto-renew failed; retrying in a minute");
+                false
+            }
         }
     }
 
@@ -434,43 +497,42 @@ impl BrokerState {
         loop {
             tokio::select! {
                 _ = shutdown.changed() => return,
+                _ = self.renew_notify.notified() => {
+                    if !self.denied.load(Ordering::Acquire) {
+                        let _ = self.try_auto_renew("revoked or unauthorized request").await;
+                    }
+                    continue;
+                }
                 _ = ticker.tick() => {}
             }
-            let Some(expires_at) = self.lease_expires_at().await else {
-                continue;
+
+            let revoked = self.revoked.load(Ordering::Acquire);
+            let expiring = {
+                let Some(expires_at) = self.lease_expires_at().await else {
+                    continue;
+                };
+                let threshold = chrono::Duration::from_std(self.policy.renew_before)
+                    .unwrap_or_else(|_| chrono::Duration::seconds(600));
+                expires_at.signed_duration_since(Utc::now()) <= threshold
             };
-            if self.revoked.load(Ordering::Acquire) {
+
+            if revoked {
+                // Retry after a transient failure; `try_auto_renew` throttles.
+                if !self.denied.load(Ordering::Acquire) {
+                    let _ = self.try_auto_renew("revoked lease").await;
+                }
                 continue;
             }
-            let threshold = chrono::Duration::from_std(self.policy.renew_before)
-                .unwrap_or_else(|_| chrono::Duration::seconds(600));
-            if expires_at.signed_duration_since(Utc::now()) > threshold {
+            if !expiring {
                 continue;
             }
             if !self.expiring.swap(true, Ordering::AcqRel) {
-                warn!(
-                    lease_expires_at = %expires_at,
-                    threshold_seconds = self.policy.renew_before.as_secs(),
-                    "lease_expiring"
-                );
+                warn!("lease_expiring");
             }
             if !self.policy.auto_renew {
                 continue;
             }
-            {
-                let mut last = self.last_renew_attempt.lock().await;
-                if last
-                    .map(|attempt| attempt.elapsed() < RENEW_RETRY)
-                    .unwrap_or(false)
-                {
-                    continue;
-                }
-                *last = Some(Instant::now());
-            }
-            match self.renew().await {
-                Ok(()) => info!("lease renewed ahead of expiry"),
-                Err(err) => warn!(error = %err, "lease renewal failed; retrying in a minute"),
-            }
+            let _ = self.try_auto_renew("lease expiring").await;
         }
     }
 }
