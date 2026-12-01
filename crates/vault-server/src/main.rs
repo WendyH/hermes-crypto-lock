@@ -128,6 +128,23 @@ async fn serve(explicit: Option<PathBuf>) -> Result<(), u8> {
         "vault server listening"
     );
 
+    let shutdown_signal = async {
+        #[cfg(unix)]
+        {
+            let mut terminate =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("install SIGTERM handler");
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    };
+
     tokio::select! {
         result = &mut server => {
             if let Err(err) = result {
@@ -135,7 +152,7 @@ async fn serve(explicit: Option<PathBuf>) -> Result<(), u8> {
                 return Err(EXIT_FAILURE);
             }
         }
-        _ = tokio::signal::ctrl_c() => {
+        _ = shutdown_signal => {
             info!("shutdown signal received");
             let _ = shutdown_tx.send(true);
             let _ = tokio::time::timeout(Duration::from_secs(5), state.shutdown_sessions()).await;

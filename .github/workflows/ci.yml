@@ -113,9 +113,6 @@ jobs:
     name: cargo audit
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # First iteration: report vulnerabilities without blocking merges until the
-    # dependency baseline has been triaged. Remove continue-on-error afterwards.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 

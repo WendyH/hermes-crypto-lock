@@ -212,12 +212,12 @@ pub enum ChannelError {
 
 ## Завершение
 
-1. `SIGTERM`/`SIGINT` (на Windows — `ctrl_c` и `SERVICE_CONTROL_STOP` при установке службой) → `axum` прекращает принимать соединения через `with_graceful_shutdown`.
+1. `SIGTERM`/`SIGINT` (на Windows — `ctrl_c`) → `axum` прекращает принимать соединения через `with_graceful_shutdown`. `SERVICE_CONTROL_STOP` не реализован: при установке службой Windows завершает процесс принудительно.
 2. До 5 с ожидания активных запросов.
 3. Все `pending`-сессии переводятся в `cancelled`, сообщения в Telegram редактируются в «Сервис перезапускается».
 4. Процесс выходит с `0`; `master_key` зануляется при drop (`Zeroizing`).
 
-Перезапуск безопасен для клиентов: они получают `404 session_not_found` и завершаются с кодом `7` или `4`, а повторный запуск создаёт новую сессию.
+Перезапуск безопасен для клиентов: они получают `session_closed` и завершаются с кодом `9`, а повторный запуск создаёт новую сессию.
 
 ## Метрики
 
@@ -243,7 +243,7 @@ Prometheus-текст на отдельном loopback-листенере:
 | `vault create --client <id> --stdin` | Читает JSON из `stdin` и создаёт зашифрованный vault (атомарно, `0600`) без файлов на диске |
 | `vault update --client <id> --stdin` | Перезаписывает vault из `stdin`, увеличивает `generation`, меняет `file_salt` и `nonce` |
 | `vault set --client <id> [--proxy \| --direct] <KEY>` | Интерактивно читает значение одного секрета без эха (`rpassword`) и обновляет контейнер |
-| `vault show-meta --client <id>` | Печатает 44-байтный заголовок контейнера (`version`, `generation`, `direct_count`, `proxy_count`) без расшифровки |
+| `vault show-meta --client <id>` | Печатает 44-байтный заголовок контейнера (`format_version`, `generation`, `direct_count`, `proxy_count`) без расшифровки |
 | `rekey --old-key-env … --new-key-env …` | Перешифровка всех vault под новый мастер-ключ |
 | `check --config <path>` | Валидация конфига и проверка расшифровки каждого vault; код `0`/`2` для CI |
 | `serve` | Запуск сервиса (по умолчанию при отсутствии подкоманды) |

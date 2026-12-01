@@ -21,9 +21,9 @@ use serde::Deserialize;
 use url::Url;
 
 pub const DEFAULT_SERVER_CONFIG_LINUX: &str = "/etc/hermes-crypto-lock/server.yaml";
-pub const DEFAULT_SERVER_CONFIG_WINDOWS: &str = r"C:\ProgramData\hermes-crypto-lock\server.yaml";
+pub const DEFAULT_SERVER_CONFIG_WINDOWS: &str = r"C:\ProgramData\hermes\server.yaml";
 pub const DEFAULT_CLIENT_CONFIG_LINUX: &str = "/etc/hermes-crypto-lock/vault.yaml";
-pub const DEFAULT_CLIENT_CONFIG_WINDOWS: &str = r"C:\ProgramData\hermes-crypto-lock\vault.yaml";
+pub const DEFAULT_CLIENT_CONFIG_WINDOWS: &str = r"C:\ProgramData\hermes\vault.yaml";
 
 // ---------------------------------------------------------------------------
 // Errors

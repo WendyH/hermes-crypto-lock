@@ -93,9 +93,13 @@ struct LeaseView {
 
 impl LeaseView {
     fn is_expired(&self, now: DateTime<Utc>) -> bool {
+        // A lease without proxy routes has no expiry by design: the direct
+        // secrets are valid until the process stops or the approver revokes
+        // them. `None` is not "already expired" — the absence of a lease is
+        // represented by `BrokerState::lease` itself being `None`.
         self.expires_at
             .map(|expires| now >= expires)
-            .unwrap_or(true)
+            .unwrap_or(false)
     }
 }
 

@@ -3,20 +3,16 @@
 # Prints only booleans, HTTP codes and field names. Tokens, secret values and
 # proxy URLs are never written to stdout, logs or disk.
 #
-#   powershell -File scripts/e2e_smoke.ps1
-#   powershell -File scripts/e2e_smoke.ps1 -SshUser wendyh -SshHost lostcut.net -SshPort 3766
+#   powershell -File scripts/e2e_smoke.ps1 -ServerUrl https://vault.example.com:8443
 [CmdletBinding()]
 param(
-    [string]$ServerUrl = 'https://147.45.216.66:9443',
+    [Parameter(Mandatory = $true)][string]$ServerUrl,
     [string]$CertPath = (Join-Path $env:LOCALAPPDATA 'Hermes\hcl-e2e-ca.pem'),
     [string]$ClientExe = (Join-Path $env:LOCALAPPDATA 'HermesCryptoLock\vault-client.exe'),
     [string]$ConfigPath = (Join-Path $env:LOCALAPPDATA 'Hermes\vault.yaml'),
     [string]$Route = 'e2e',
     [string]$ExpectedHeaderValue = 'Bearer proxy-e2e-value',
-    [string]$PipeName = '',
-    [string]$SshUser = '',
-    [string]$SshHost = '',
-    [int]$SshPort = 22
+    [string]$PipeName = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -134,13 +130,7 @@ Report 'neg_dotdot_http' $dotdot.Code ($dotdot.Code -ne '403')
 $post = Invoke-HclHttp -Path "/proxy/$Route/headers" -Method POST -WithToken
 Report 'neg_post_http' $post.Code ($post.Code -ne '403')
 
-# 6. Optional journal scan: counts only, never prints matching lines.
-if (-not [string]::IsNullOrWhiteSpace($SshHost)) {
-    $target = if ([string]::IsNullOrWhiteSpace($SshUser)) { $SshHost } else { "$SshUser@$SshHost" }
-    $remote = "sudo -n journalctl -u hcl-server --since '-40 min' --no-pager -q | grep -E -c 'hcl_lease_|proxy-e2e-value|wrong address|TimedOut' || true"
-    $matches = (& ssh -p $SshPort $target $remote 2>$null | Select-Object -Last 1).Trim()
-    Report 'journal_secret_matches' $matches ([int]$matches -gt 0)
-}
+# 6. Journal scan is intentionally left to the operator; it needs host access.
 
 if ($failures -gt 0) { throw "smoke check failed: $failures check(s)" }
 Write-Host 'e2e smoke: ok'

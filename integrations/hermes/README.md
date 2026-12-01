@@ -1,22 +1,22 @@
-# Hermes secret-source плагин
+# Hermes secret-source plugin
 
-`secrets_hcl.py` — тонкий мост между Hermes Agent и lease-broker'ом
-(`vault-client --broker`). Плагин получает `direct`-секреты тенанта через локальный
-IPC один раз на старте Hermes и возвращает их оркестратору как `dict[str, str]`.
+The plugin is the directory `hcl/` (`plugin.yaml`, `__init__.py`, `broker.py`).
+It reads `direct` secrets from the local broker over IPC once at Hermes startup
+and returns them as a `dict[str, str]`.
 
-Прокси-секреты плагину не нужны: провайдеры ходят на `/proxy/{route}/...`, а токен
-берут через `key_cmd` (`vault-client --token --route <name>`).
+`secrets_hcl.py` is a **diagnostic CLI**, not the plugin. Do not copy it into
+`plugins/` and call it a plugin.
 
-## Установка
+Proxy secrets are not read by the plugin: providers call
+`/proxy/{route}/...` and obtain a lease through `key_cmd`
+(`vault-client --token --route <name>`).
 
-1. Запустите broker на хосте (см. `deploy/README.md`, раздел 7.2) под той же учётной записью,
-   что и Hermes: named pipe и Unix-сокет доступны только владельцу.
-2. Скопируйте каталог `hcl/` в `<HERMES_HOME>/plugins/hcl`. Это полноценный
-   secret-source плагин Hermes: `plugin.yaml` + `__init__.py` (регистрирует
-   источник `hcl`) + `broker.py` (IPC v1). `install-client.ps1` делает это сам,
-   если не передан `-SkipHermesPlugin`.
-3. Включите источник в `<HERMES_HOME>/config.yaml` (инсталлер добавит это сам,
-   если не передан `-SkipHermesConfig`):
+## Install
+
+1. Start the broker under the **same account** as Hermes (the socket is `0600`).
+2. Copy `hcl/` to `<HERMES_HOME>/plugins/hcl`. The Windows installer does this
+   automatically unless `-SkipHermesPlugin` is passed.
+3. Enable the source in `<HERMES_HOME>/config.yaml`:
 
    ```yaml
    plugins:
@@ -27,33 +27,41 @@ IPC один раз на старте Hermes и возвращает их орк
        socket: '\\.\pipe\hcl-hermes'
    ```
 
-4. При необходимости задайте путь к сокету:
+4. Pick the socket path:
 
-   | Платформа | По умолчанию | Переопределение |
+   | Platform | Default | Override |
    | --- | --- | --- |
-   | Windows | `\\.\pipe\hcl-hermes` | `HCL_BROKER_SOCKET` или `socket` в конфиге плагина |
-   | POSIX | `/run/hermes-crypto-lock/broker.sock` | то же |
+   | Windows | `\\.\pipe\hcl-hermes` | `secrets.hcl.socket`, then `HCL_BROKER_SOCKET` |
+   | Linux | `/run/hermes-crypto-lock/broker.sock` | same |
 
-   Практичнее указать в конфиге плагина тот же `broker.socket`, что в `vault.yaml`.
+   The config value wins; the environment variable is a fallback. Prefer the
+   same `broker.socket` value as in `vault.yaml`.
 
-## Поведение
+Requires `requires_hermes >= 0.22.7` (see `plugin.yaml`).
 
-- Успех: `{"KEY": "VALUE", ...}` — ровно то, что вернул broker.
-- Broker недоступен, отвечает ошибкой или говорит на другой версии IPC: предупреждение в
-  `stderr` без значений и пустой словарь. Hermes стартует (fail-open), агент просто не получает
-  `direct`-секретов.
-- Повторный `fetch()` в рамках жизни broker'а вернёт пустой словарь: `direct`-секреты выдаются
-  один раз и зануляются. Новая выдача — только после `renew` (новое одобрение в Telegram).
-- Плагин не пишет в `os.environ`, не логирует значения и не хранит их после возврата.
+## Behaviour
 
-## Диагностика
+- Success: `{"KEY": "VALUE", ...}` — exactly what the broker returned.
+- Broker unavailable, error response or a different IPC version: a warning on
+  `stderr` without values, and an empty map. Hermes still starts (fail-open).
+- A second `fetch()` while the same lease lives returns an empty map: direct
+  secrets are handed out once and zeroized. A new set requires a renewal (a new
+  Telegram approval).
+- The plugin does not write to `os.environ`, does not log values, and does not
+  retain them after returning.
+
+## Diagnostics
 
 ```bash
-# здоровье broker'а: версия, срок лиза, маршруты (без значений)
+# health: version, lease expiry, route names — no values
 python secrets_hcl.py --socket '\\.\pipe\hcl-hermes' --health
 
-# разовая выдача direct-секретов (то же делает --secrets в vault-client)
+# one-shot direct secrets; this prints values to the terminal
 python secrets_hcl.py --socket '\\.\pipe\hcl-hermes'
 ```
 
-Код возврата `4` — broker недоступен, `0` — ответ получен.
+Exit code `4` means the broker is unavailable; `0` means a response was
+received.
+
+Printing secrets sends them to terminal scrollback and possibly shell history.
+Use the plugin for normal operation; use the CLI only for diagnosis.

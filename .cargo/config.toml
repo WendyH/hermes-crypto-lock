@@ -1,5 +1,6 @@
 # AC-36: the client must run on a clean Windows Server 2019 host with no
 # Visual C++ redistributable and no OpenSSL. Static CRT leaves only system
-# DLLs in the import table (verified by the release-binary CI step).
+# DLLs in the import table; CI checks the import table for OpenSSL but does not
+# assert the subsystem version.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]

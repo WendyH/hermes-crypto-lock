@@ -111,9 +111,8 @@ paths:
           $ref: '#/components/responses/InvalidCredentials'
         '404':
           $ref: '#/components/responses/SessionNotFound'
-        '409':
+        '400':
           $ref: '#/components/responses/InvalidRequest'
-
   /api/v1/session/{session_id}:
     delete:
       operationId: cancelSession
@@ -134,6 +133,8 @@ paths:
           $ref: '#/components/responses/SessionNotFound'
 
   /proxy/{route}/{path}:
+    x-hcl-catch-all: true
+    x-hcl-allowed-methods: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]
     parameters:
       - name: route
         in: path
@@ -145,7 +146,11 @@ paths:
       - name: path
         in: path
         required: true
-        description: Относительный путь на целевом API (должен начинаться с `path_prefix` маршрута)
+        description: |
+          Относительный путь на целевом API (должен начинаться с `path_prefix`
+          маршрута). Это catch-all: значение может содержать `/`
+          (`v1/chat/completions`). OpenAPI не умеет описывать wildcard-сегмент,
+          поэтому сгенерированный клиент должен собирать URL вручную.
         schema:
           type: string
           minLength: 1
@@ -153,24 +158,24 @@ paths:
       operationId: proxyPost
       summary: Потоковый вызов внешнего API через Secretless Egress Proxy
       description: |
-        Принимает `Authorization: Bearer <lease_token>`, проверяет срок действия лиза,
-        IP-адрес хоста и разрешённый префикс пути, заменяет заголовок авторизации
-        на реальный секрет из vault и проксирует запрос/ответ (включая `text/event-stream`).
+        Принимает `Authorization: Bearer <lease_token>`, проверяет срок действия
+        лиза, IP-адрес хоста и разрешённый префикс пути, заменяет заголовок
+        авторизации на реальный секрет из vault и проксирует запрос/ответ
+        (включая `text/event-stream`). Метод должен быть в `allowed_methods`
+        маршрута; иначе — `403 route_not_allowed`.
       security:
         - leaseBearerAuth: []
       responses:
         '200':
           description: Потоковый ответ целевого API (JSON или SSE `text/event-stream`)
         '401':
-          $ref: '#/components/responses/InvalidCredentials'
+          $ref: '#/components/responses/LeaseExpired'
         '403':
-          $ref: '#/components/responses/ClientDisabled'
-        '404':
-          $ref: '#/components/responses/SessionNotFound'
+          $ref: '#/components/responses/ProxyForbidden'
         '429':
           $ref: '#/components/responses/RateLimited'
         '502':
-          $ref: '#/components/responses/InvalidRequest'
+          $ref: '#/components/responses/UpstreamUnavailable'
     get:
       operationId: proxyGet
       summary: GET-запрос к внешнему API через Secretless Egress Proxy
@@ -180,13 +185,13 @@ paths:
         '200':
           description: Ответ целевого API
         '401':
-          $ref: '#/components/responses/InvalidCredentials'
+          $ref: '#/components/responses/LeaseExpired'
         '403':
-          $ref: '#/components/responses/ClientDisabled'
-        '404':
-          $ref: '#/components/responses/SessionNotFound'
+          $ref: '#/components/responses/ProxyForbidden'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '502':
+          $ref: '#/components/responses/UpstreamUnavailable'
 
   /api/v1/lease/status:
     get:
@@ -215,7 +220,7 @@ paths:
         '401':
           $ref: '#/components/responses/InvalidCredentials'
         '403':
-          $ref: '#/components/responses/ClientDisabled'
+          $ref: '#/components/responses/ProxyForbidden'
         '429':
           $ref: '#/components/responses/RateLimited'
 
@@ -289,6 +294,35 @@ components:
             $ref: '#/components/schemas/ErrorEnvelope'
     InvalidCredentials:
       description: Неизвестный client_id или неверный токен
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    LeaseExpired:
+      description: Лиз неизвестен, истёк или отозван (`lease_expired_or_revoked`)
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    ProxyForbidden:
+      description: |
+        `client_disabled`, `route_not_allowed` или `lease_ip_mismatch`.
+        Точный код — в `error.code`.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    UpstreamUnavailable:
+      description: Целевой API недоступен (`upstream_unavailable`)
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'

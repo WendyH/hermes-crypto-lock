@@ -258,7 +258,7 @@ async fn full_flow_issues_and_consumes_the_envelope() {
     let lease = &payload.proxies["openai"];
     assert_eq!(
         lease.base_url,
-        "https://vault.example.com:8443/proxy/openai"
+        "https://vault.example.com:8443/proxy/openai/v1"
     );
 
     let stored = fixture

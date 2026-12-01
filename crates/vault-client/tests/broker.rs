@@ -567,6 +567,22 @@ async fn the_hermes_plugin_reads_direct_secrets_over_the_same_ipc() {
 }
 
 #[tokio::test]
+async fn direct_only_leases_hand_out_secrets_once_without_an_expiry() {
+    let harness = harness(vec![ClientOutput {
+        lease_expires_at: None,
+        proxies: BTreeMap::new(),
+        secrets: BTreeMap::from([("LOCAL_DB_PASS".to_string(), "s3cret".to_string())]),
+    }])
+    .await;
+
+    let first = request(&harness, "GET /secrets?v=1").await;
+    assert_eq!(first["secrets"]["LOCAL_DB_PASS"], "s3cret");
+
+    let second = request(&harness, "GET /secrets?v=1").await;
+    assert_eq!(second["secrets"].as_object().unwrap().len(), 0);
+}
+
+#[tokio::test]
 async fn a_revoked_broker_stops_handing_out_direct_secrets() {
     let harness = harness(vec![payload(
         "hcl_lease_test",

@@ -1,10 +1,10 @@
 # Установка Hermes Crypto Lock
 
-Пошаговая инструкция для релизов с GitHub. Для человека, который просто нажимает кнопки, есть [быстрый старт](../QUICKSTART.md). Эксплуатационный
+Пошаговая инструкция для релизов с GitHub. Для человека, который просто нажимает кнопки, есть [быстрый старт](../user/quickstart.md). Эксплуатационный
 runbook (ротация, отзыв, типовые ошибки) — в
-[`README.md`](../README.md), устройство и модель угроз — в
-[`docs/FOR-ENGINEERS.md`](../docs/FOR-ENGINEERS.md), требования — в
-[`../goal-and-requirements.md`](../goal-and-requirements.md).
+[`operations.md`](operations.md), устройство и модель угроз — в
+[`engineering/index.md`](../engineering/index.md), требования — в
+[`product.md`](../engineering/product.md).
 
 ## Что в релизе
 
@@ -15,6 +15,7 @@ runbook (ротация, отзыв, типовые ошибки) — в
 | `install-server.sh` | установщик сервера (Linux, systemd) |
 | `install-client.sh` | установщик клиента и broker-юнита (Linux) |
 | `install-client.ps1` | установщик клиента и задачи планировщика (Windows) |
+| `install-helpers.ps1` | общие функции Windows-установщика; нужен рядом с `install-client.ps1` |
 | `SHA256SUMS` | контрольные суммы всех файлов релиза |
 
 Сервер рассчитан на Linux VPS. Клиент собирается под Windows Server 2019+ и
@@ -31,35 +32,28 @@ Linux; бинарник Windows статический — OpenSSL и Visual C++
 
 ## Доступ к релизу
 
-Репозиторий приватный. Установщики умеют скачивать assets через GitHub API,
-если задан токен с правом `Contents: read`:
+Репозиторий публичный, токен не нужен. Скачайте установщик через `gh`:
 
 ```bash
-export HCL_GITHUB_TOKEN=github_pat_...   # fine-grained token, Contents: read
+gh release download v1.1.0 -R WendyH/hermes-crypto-lock \
+  -p install-server.sh -p install-client.sh -p install-client.ps1 \
+  -p install-helpers.ps1 -p SHA256SUMS
 ```
 
-Скачать сами установщики удобнее через `gh` (или из веб-интерфейса Releases):
-
-```bash
-gh release download v1.0.1 -R WendyH/hermes-crypto-lock \
-  -p install-server.sh -p install-client.sh -p install-client.ps1 -p SHA256SUMS
-```
-
-Без `gh` откройте <https://github.com/WendyH/hermes-crypto-lock/releases> под
-своей учётной записью и скачайте нужные файлы. Если репозиторий станет
-публичным, прямые `curl`-ссылки заработают без токена.
+Без `gh` откройте <https://github.com/WendyH/hermes-crypto-lock/releases> и
+скачайте нужные файлы в браузере. `HCL_GITHUB_TOKEN` остаётся опциональным:
+он нужен только если GitHub ограничивает частоту анонимных запросов.
 
 ## Сервер
 
 ### Быстрая установка
 
 ```bash
-export HCL_GITHUB_TOKEN=github_pat_...
-gh release download v1.0.1 -R WendyH/hermes-crypto-lock \
+gh release download v1.1.0 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 
-sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.1
+sudo bash install-server.sh --version 1.1.0
 ```
 
 Скрипт идемпотентен:
@@ -81,14 +75,14 @@ sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.1
 
 ```bash
 cargo build --release -p vault-server -p vault-client
-sudo bash deploy/install-server.sh --binary-dir target/release --version 1.0.1
+sudo bash deploy/install-server.sh --binary-dir target/release --version 1.1.0
 ```
 
 ### Настройка
 
 Отредактируйте `/etc/hermes-crypto-lock/server.yaml`:
 
-- `public_base_url` — внешний URL, например `https://vault.example.com:9443`;
+- `public_base_url` — внешний URL, например `https://vault.example.com:8443`;
 - `bind` — адрес и порт прослушивания, `metrics_bind` — метрики на localhost;
 - `tls.cert_path` / `tls.key_path` — сертификат и ключ, `tls.min_protocol`;
 - `telegram_shared_bot_token` — токен бота (или отдельный `bot_token` в
@@ -102,9 +96,11 @@ TLS-файлы должны быть доступны пользователю �
 
 ```bash
 sudo install -d -m 0750 /etc/hermes-crypto-lock/tls
-sudo cp fullchain.pem /etc/hermes-crypto-lock/tls/cert.pem
-sudo cp privkey.pem   /etc/hermes-crypto-lock/tls/key.pem
+sudo cp fullchain.pem /etc/hermes-crypto-lock/tls/fullchain.pem
+sudo cp privkey.pem   /etc/hermes-crypto-lock/tls/privkey.pem
+sudo chown root:hermes-crypto-lock /etc/hermes-crypto-lock/tls
 sudo chown root:hermes-crypto-lock /etc/hermes-crypto-lock/tls/*
+sudo chmod 0750 /etc/hermes-crypto-lock/tls
 sudo chmod 0640 /etc/hermes-crypto-lock/tls/*
 ```
 
@@ -120,15 +116,15 @@ sudo certbot certonly --standalone -d vault.example.com
 
 ```bash
 sudo openssl req -x509 -newkey rsa:2048 -nodes -days 7 \
-  -subj "/CN=147.45.216.66" \
+  -subj "/CN=vault.example.com" \
   -addext "basicConstraints=critical,CA:FALSE" \
   -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
   -addext "extendedKeyUsage=serverAuth" \
-  -addext "subjectAltName=IP:147.45.216.66" \
-  -keyout /etc/hermes-crypto-lock/tls/key.pem \
-  -out /etc/hermes-crypto-lock/tls/cert.pem
-sudo chown root:hermes-crypto-lock /etc/hermes-crypto-lock/tls/{key,cert}.pem
-sudo chmod 0640 /etc/hermes-crypto-lock/tls/{key,cert}.pem
+  -addext "subjectAltName=DNS:vault.example.com" \
+  -keyout /etc/hermes-crypto-lock/tls/privkey.pem \
+  -out /etc/hermes-crypto-lock/tls/fullchain.pem
+sudo chown root:hermes-crypto-lock /etc/hermes-crypto-lock/tls/{privkey,fullchain}.pem
+sudo chmod 0640 /etc/hermes-crypto-lock/tls/{privkey,fullchain}.pem
 ```
 
 Если Telegram доступен только через SOCKS-прокси, обязательно задайте
@@ -227,8 +223,8 @@ curl -s https://vault.example.com:8443/api/v1/health
 ### Обновление
 
 ```bash
-gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-server.sh
-sudo --preserve-env=HCL_GITHUB_TOKEN bash install-server.sh --version 1.0.1
+gh release download v1.1.0 -R WendyH/hermes-crypto-lock -p install-server.sh
+sudo bash install-server.sh --version 1.1.0
 sudo systemctl restart hcl-server
 ```
 
@@ -251,9 +247,8 @@ sudo userdel hermes-crypto-lock 2>/dev/null || true
 ## Клиент Linux
 
 ```bash
-export HCL_GITHUB_TOKEN=github_pat_...
-gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-client.sh
-sudo --preserve-env=HCL_GITHUB_TOKEN bash install-client.sh --version 1.0.1
+gh release download v1.1.0 -R WendyH/hermes-crypto-lock -p install-client.sh
+sudo bash install-client.sh --version 1.1.0
 ```
 
 При первом запуске установщик сам спросит `server_url`, `client_id`, токен
@@ -287,7 +282,7 @@ Broker должен работать под **той же учётной зап�
 Unix-сокет создаётся с правами `0600`.
 
 ```bash
-sudo bash install-client.sh --version 1.0.1 --broker --user hermes
+sudo bash install-client.sh --version 1.1.0 --broker --user hermes
 sudo systemctl start hcl-broker
 journalctl -u hcl-broker -f
 ```
@@ -304,16 +299,18 @@ vault-client --secrets --config /etc/hermes-crypto-lock/vault.yaml
 Запустите PowerShell **от администратора**:
 
 ```powershell
-$env:HCL_GITHUB_TOKEN = "github_pat_..."
-gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-client.ps1
-.\install-client.ps1 -Version 1.0.1
+gh release download v1.1.0 -R WendyH/hermes-crypto-lock -p install-client.ps1 -p install-helpers.ps1
+.\install-client.ps1 -Version 1.1.0
 ```
+
+Если `gh` нет — скачайте `install-client.ps1` и `install-helpers.ps1` из
+Releases в браузере и положите в одну папку.
 
 При первом запуске установщик сам спросит адрес сервера, `client_id`, токен
 (ввод скрыт) и pin, заполнит `vault.yaml`, синхронизирует сокет плагина Hermes
 и предложит зарегистрировать broker. Для необслуживаемой установки передайте
 `-ServerUrl`, `-ClientId`, `-AuthToken` (лучше через `$env:HCL_AUTH_TOKEN`),
-`-Pin` и `-NoPrompt`. Краткий путь — [QUICKSTART.md](../QUICKSTART.md).
+`-Pin` и `-NoPrompt`. Краткий путь — [quickstart](../user/quickstart.md).
 
 Если `gh` нет — скачайте `install-client.ps1` из Releases в браузере; токен всё
 равно нужен, чтобы установщик забрал zip и `SHA256SUMS`.
@@ -342,7 +339,7 @@ gh release download v1.0.1 -R WendyH/hermes-crypto-lock -p install-client.ps1
 Офлайн-установка:
 
 ```powershell
-.\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.0.1-x86_64-pc-windows-msvc.zip
+.\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.1.0-x86_64-pc-windows-msvc.zip
 ```
 
 Для установки в пользовательский каталог без прав администратора:
@@ -383,7 +380,7 @@ Secret-source плагин для `direct`-секретов: скопируйт�
 2. `hcl-server check` → код `0` (настройки в порядке).
 3. `vault-client` (одноразово) → ровно один JSON в `stdout`, в Telegram пришёл запрос. Это нормально: эту строку читает Hermes, человеку рядом выводится обычное «Готово».
 4. «Одобрить» → клиент завершился `0`; «Не пускать» → код `6`.
-5. `curl -H "Authorization: Bearer ***" https://<server>/proxy/<route>/...` → ответ сервиса в интернете; после нажатия «🛑 Закрыть доступ» — `401 lease_expired_or_revoked` (старый пропуск больше не работает).
+5. `curl -H "Authorization: Bearer <lease_token>" https://<server>/proxy/<route>/...` → ответ сервиса в интернете; после нажатия «🛑 Закрыть доступ» — `401 lease_expired_or_revoked`.
 6. `vault-client --token --route openai --config vault.yaml` при живом помощнике → `{"access_token":...,"expires_in":...}` (весь JSON, как требует `key_cmd`). Для ручного `curl` извлеките **поле** `access_token`, а не всю строку:
    ```bash
    lease=$(vault-client --token --route openai --config /etc/hermes-crypto-lock/vault.yaml \

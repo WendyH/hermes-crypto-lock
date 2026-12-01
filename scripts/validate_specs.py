@@ -26,8 +26,8 @@ except ImportError:  # pragma: no cover
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC_FILES = [
-    ROOT / "goal-and-requirements.md",
-    ROOT / "architecture.md",
+    ROOT / "docs" / "engineering" / "product.md",
+    ROOT / "docs" / "engineering" / "architecture.md",
     *sorted((ROOT / "specs").glob("*.md")),
     *sorted((ROOT / "crates").glob("*/SPEC.md")),
 ]

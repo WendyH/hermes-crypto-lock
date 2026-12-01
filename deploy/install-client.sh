@@ -2,13 +2,13 @@
 # Hermes Crypto Lock — install the client (and optionally the lease broker)
 # on a Linux host that runs Hermes Agent.
 #
-#   sudo ./install-client.sh --version 1.0.1
-#   sudo ./install-client.sh --version 1.0.1 --broker --user hermes
+#   sudo ./install-client.sh --version 1.1.0
+#   sudo ./install-client.sh --version 1.1.0 --broker --user hermes
 #   ./install-client.sh --binary-dir ./target/release --dest ~/.local/bin --no-service
 set -euo pipefail
 
 REPO="${HCL_REPO:-WendyH/hermes-crypto-lock}"
-VERSION="${HCL_VERSION:-1.0.1}"
+VERSION="${HCL_VERSION:-1.1.0}"
 DEST="/usr/local/bin"
 CONFIG_DIR="/etc/hermes-crypto-lock"
 SERVICE_USER="${SUDO_USER:-hermes}"
@@ -28,7 +28,7 @@ usage() {
   cat <<'EOF'
 Usage: install-client.sh [options]
 
-  -v, --version VER     release to install (default: 1.0.1, env HCL_VERSION)
+  -v, --version VER     release to install (default: 1.1.0, env HCL_VERSION)
       --dest DIR        binary directory (default: /usr/local/bin)
       --config-dir DIR  config directory (default: /etc/hermes-crypto-lock)
       --binary PATH     use a local vault-client binary
@@ -53,8 +53,7 @@ wizard. All values can also come from the environment:
 Environment:
   HCL_REPO          GitHub repository (default: WendyH/hermes-crypto-lock)
   HCL_VERSION       release version (same as --version)
-  HCL_GITHUB_TOKEN  token with Contents: read (or GITHUB_TOKEN / GH_TOKEN),
-                    required while the repository is private
+  HCL_GITHUB_TOKEN  optional token for API rate limits (Contents: read)
 EOF
 }
 
@@ -105,8 +104,8 @@ need install
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-# The repository is private by default: authenticated downloads go through the
-# GitHub API. A token needs only "Contents: read" on this repository.
+# Public releases download straight from github.com. A token is optional and only
+# needed for API rate limits or a private mirror (Contents: read).
 TOKEN="${HCL_GITHUB_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
 
 if [ -n "$BINARY" ]; then
@@ -171,7 +170,7 @@ fi
 # value as a parameter/environment variable gives a fully unattended install.
 if [ ! -f "$CONFIG_DIR/vault.yaml" ] && [ "$NO_PROMPT" -eq 0 ]; then
   printf '\n%s\n' 'Hermes Crypto Lock — первая настройка клиента'
-  printf '%s\n' 'Эти данные выдаёт администратор сервера (см. deploy/INSTALL.md).' ''
+  printf '%s\n' 'Эти данные выдаёт администратор сервера (см. docs/admin/install.md).' ''
   while ! valid_url "$SERVER_URL"; do
     read -rp 'HTTPS-адрес сервера (https://host:port): ' SERVER_URL
     valid_url "$SERVER_URL" || printf '%s\n' 'Нужен HTTPS-адрес вида https://host:port' >&2
@@ -281,5 +280,5 @@ Next steps:
   4. Hermes provider key_cmd:
        vault-client --token --route openai --config $CONFIG_DIR/vault.yaml
 
-Full guide: https://github.com/$REPO/blob/main/deploy/INSTALL.md
+Full guide: https://github.com/$REPO/blob/main/docs/admin/install.md
 EOF

@@ -1,8 +1,8 @@
 # Hermes Crypto Lock - install vault-client, broker and Hermes secret source on Windows.
 #
-#   .\install-client.ps1 -Version 1.0.1
-#   .\install-client.ps1 -Version 1.0.1 -RegisterBroker
-#   .\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.0.1-x86_64-pc-windows-msvc.zip
+#   .\install-client.ps1 -Version 1.1.0
+#   .\install-client.ps1 -Version 1.1.0 -RegisterBroker
+#   .\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.1.0-x86_64-pc-windows-msvc.zip
 #
 # Run elevated for the default paths. The script is idempotent, never overwrites
 # an existing vault.yaml and installs the Hermes plugin unless -SkipHermesPlugin
@@ -33,7 +33,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Repo = if ($env:HCL_REPO) { $env:HCL_REPO } else { "WendyH/hermes-crypto-lock" }
-if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "1.0.1" }
+if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "1.1.0" }
 
 function Write-Step([string]$Text) { Write-Host "==> $Text" }
 function Test-Admin {
@@ -49,7 +49,11 @@ function Get-CurrentUser {
     return (whoami).Trim()
 }
 
-. (Join-Path $PSScriptRoot "install-helpers.ps1")
+$helpers = Join-Path $PSScriptRoot "install-helpers.ps1"
+if (-not (Test-Path -LiteralPath $helpers)) {
+    throw "install-helpers.ps1 is missing next to install-client.ps1. Download both files from the same GitHub release."
+}
+. $helpers
 
 function Read-Secret([string]$Prompt) {
     $secure = Read-Host -Prompt $Prompt -AsSecureString
@@ -132,11 +136,11 @@ try {
     if (-not (Test-Path -LiteralPath $configPath) -and -not $NoPrompt) {
         Write-Host ""
         Write-Host "Hermes Crypto Lock - first-time client setup"
-        Write-Host "Ask your server admin for these values (see deploy/INSTALL.md)."
+        Write-Host "Ask your server admin for these values (see docs/admin/install.md)."
         Write-Host ""
 
         while (-not (Test-ServerUrl $ServerUrl)) {
-            $ServerUrl = (Read-Host 'HTTPS server URL (https://vault.example.com:9443)').Trim()
+            $ServerUrl = (Read-Host 'HTTPS server URL (https://vault.example.com:8443)').Trim()
             if (-not (Test-ServerUrl $ServerUrl)) { Write-Warning 'Expected an HTTPS URL like https://host:port' }
         }
         while (-not (Test-ClientId $ClientId)) {
@@ -310,7 +314,7 @@ try {
     } else {
         Write-Host "  3. Install the broker task: .\install-client.ps1 -RegisterBroker"
     }
-    Write-Host "Full guide: https://github.com/$Repo/blob/main/deploy/INSTALL.md"
+    Write-Host "Full guide: https://github.com/$Repo/blob/main/docs/admin/install.md"
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

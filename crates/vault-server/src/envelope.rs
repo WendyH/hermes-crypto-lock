@@ -143,12 +143,18 @@ pub fn build(input: EnvelopeInput) -> Result<EnvelopeOutput, EnvelopeError> {
     let proxies = match &lease_token {
         Some(token) => input
             .proxy_routes
-            .keys()
-            .map(|name| {
+            .iter()
+            .map(|(name, route)| {
+                // The consumer appends the upstream path to `base_url`, so the
+                // route prefix must be part of it. Without this the documented
+                // `.../proxy/openai/v1` becomes `.../proxy/openai` and every
+                // request is rejected with `route_not_allowed`.
+                let base = input.public_base_url.trim_end_matches('/');
+                let prefix = route.path_prefix.trim_end_matches('/');
                 (
                     name.clone(),
                     ProxyLease {
-                        base_url: format!("{}/proxy/{name}", input.public_base_url),
+                        base_url: format!("{base}/proxy/{name}{prefix}"),
                         lease_token: token.to_string(),
                     },
                 )

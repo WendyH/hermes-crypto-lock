@@ -3,9 +3,34 @@
 Все заметные изменения проекта. Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [SemVer](https://semver.org/lang/ru/).
 
-## [Unreleased]
+## [1.1.0] — 2026-12-01
+
+Первый публичный релиз. Wire-контракт и формат `HCL1` не менялись.
 
 ### Исправлено
+
+- **Broker с одними `direct`-секретами** больше не считает лиз истёкшим: `lease_expires_at = null`
+  означает «действует до остановки процесса или отзыва», а не «нет лиза». `--secrets` и
+  Hermes-плагин снова работают без `proxy_routes`.
+- **`base_url` прокси** теперь включает `path_prefix`: `.../proxy/openai/v1`, как и описано
+  в спеках. Раньше потребитель получал `403 route_not_allowed`.
+- **Windows-установщик** публикуется вместе с `install-helpers.ps1`; без него скрипт падал
+  на первом шаге. Добавлена явная ошибка, если helper не скачан.
+- **SIGTERM** обрабатывается на Unix: сервер завершает сессии и закрывает соединения.
+- **`cargo audit`** в CI больше не `continue-on-error` — уязвимая зависимость блокирует сборку.
+
+### Изменено
+
+- Лицензия: WTFPL v2 (`LICENSE`, `license = "WTFPL"`).
+- Документация разделена по аудиториям: `docs/user`, `docs/admin`, `docs/engineering`,
+  `docs/reference`, `docs/internal`. Внутренние runbook'и удалены из публичного дерева.
+- Установочные пути Windows приведены к `C:\ProgramData\hermes\`; имена TLS-файлов —
+  `fullchain.pem` / `privkey.pem`; порт в примерах — `8443`.
+- OpenAPI: catch-all прокси, ответы `401/403/502`, `ack` — `400`.
+- Спеки приведены к коду: `StaticSecret`, имена полей `init`, `64 КиБ` IPC, поведение
+  Telegram при неверном токене, коды завершения после рестарта.
+
+### Безопасность
 
 - **Безопасность:** `x25519-dalek` 2 → 3, транзитивно `curve25519-dalek` 4.1.3 → 5.1.0 —
   устранён `RUSTSEC-2026-0620` (ошибка в AVX-512-бэкенде умножения на скаляр). Проверочные
@@ -89,9 +114,11 @@
 - `vault-client` — одноразовый Command Helper: handshake, пиннинг SPKI, расшифровка конверта,
   ровно один JSON в `stdout`, `ack`. Плюс режим `--broker` с локальным IPC (named pipe /
   Unix-сокет `0600`), режимы `--token` и `--secrets` для `key_cmd` и secret-source плагина.
-- `integrations/hermes/secrets_hcl.py` — secret-source плагин Hermes Agent.
+- `integrations/hermes/hcl/` — secret-source плагин Hermes Agent; `secrets_hcl.py` —
+  диагностический CLI.
 - `deploy/` — установщики для Linux и Windows, systemd-юниты, задача планировщика для
   broker'а, эталонные конфиги.
 
+[1.1.0]: https://github.com/WendyH/hermes-crypto-lock/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/WendyH/hermes-crypto-lock/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/WendyH/hermes-crypto-lock/releases/tag/v1.0.0

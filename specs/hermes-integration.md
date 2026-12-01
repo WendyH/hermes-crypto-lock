@@ -105,13 +105,13 @@ Hermes Agent ◀──env──── hcl-hermes-plugin ◀──IPC (один �
 | --- | --- |
 | `GET /token?route=<name>&v=1` | `200` `{"v":1,"access_token":"hcl_lease_…","expires_in":<сек>}` |
 | `GET /secrets?v=1` | `{"v":1,"secrets":{"KEY":"VALUE"}}` (повторно — пустой объект) |
-| `GET /health?v=1` | `{"v":1,"ok":true,"revoked":false,"lease_expires_at":"…","routes":["openai"]}` без значений |
+| `GET /health?v=1` | `{"v":1,"ok":true,"revoked":false,"lease_expires_at":"…","routes":["openai"]}` без значений; при `lease_expires_at = null` поле опускается |
 | `POST /renew?v=1` | `{"v":1,"ok":true,"lease_expires_at":"…"}` — после нового одобрения |
 
 Ошибка: `{"v":1,"ok":false,"error":{"code":"…","message":"…"}}` с кодами
 `lease_expired_or_revoked`, `route_not_allowed`, `ipc_version_mismatch`, `internal`.
 Отсутствующий `v=1` — это `ipc_version_mismatch`, а не «старый клиент, попробуем угадать».
-Строка ограничена 8 КиБ; ответы с токенами и секретами сериализуются в буфер, который зануляется
+Строка ограничена 64 КиБ; ответы с токенами и секретами сериализуются в буфер, который зануляется
 сразу после записи.
 
 ## Новые режимы `vault-client`
@@ -198,7 +198,7 @@ broker:
 
 ## Тестирование
 
-`crates/vault-client/tests/broker.rs` — 16 тестов на реальном платформенном транспорте:
+`crates/vault-client/tests/broker.rs` — 18 тестов на реальном платформенном транспорте:
 контракт token/secrets/health/renew, истечение и отзыв, несовпадение версии, 16 конкурентных
 `key_cmd`, отсутствие broker'а, отказ в `direct`-секретах после отзыва, слишком большой набор секретов как
 явная ошибка, подпроцессные проверки кодов `0/4/5` и пустого `stdout` при ошибке, а также вызов

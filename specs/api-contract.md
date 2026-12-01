@@ -36,8 +36,8 @@ tags: [api, openapi, http]
 
 - `init` принимает `auth_token` в теле **или** в `Authorization: Bearer`. Если переданы оба и они различаются — `400 invalid_request`, а не «победил заголовок»: расхождение означает ошибку сборки конфига.
 - `status`, `ack` и `DELETE` принимают `auth_token` только в заголовке `Authorization: Bearer`.
-- `GET /api/v1/lease/status` принимает `lease_token` так же, как прокси (заголовок `Authorization: Bearer` или `X-Hcl-Lease-Token`), и проверяет привязку к IP. Он отвечает только за жизненный цикл лиза: известный отозванный или истёкший лиз — `200 expired_or_revoked`, неизвестный токен — `401 lease_expired_or_revoked`. Никаких секретов, маршрутов и идентификаторов тенанта в ответе нет: эндпоинт существует для того, чтобы on-host broker замечал отзыв в Telegram за `broker.lease_check_seconds`, а не ждал истечения лиза.
-- `/proxy/{route}/{*path}` принимает `lease_token` в `Authorization: Bearer <lease_token>` (или в заголовке `X-Hcl-Lease-Token`, если стандартный SDK клиента кладёт `lease_token` как API-ключ в другой заголовок — например, `x-api-key` для Anthropic). Перед отправкой запроса во внешний API сервер **удаляет** `lease_token` и подставляет реальный секрет согласно `inject_header` / `inject_format` маршрута.
+- `GET /api/v1/lease/status` принимает `lease_token` так же, как прокси (заголовок `Authorization: Bearer <lease_token>` или `X-Hcl-Lease-Token`), и проверяет привязку к IP. Известный отозванный или истёкший лиз отдаёт `200 expired_or_revoked`, пока sweeper не удалил его из памяти (не более ~1 с); после этого тот же токен даёт `401 lease_expired_or_revoked`. Клиент должен считать оба ответа «нужен новый лиз». Секретов, маршрутов и идентификаторов тенанта в ответе нет: эндпоинт нужен, чтобы on-host broker замечал отзыв в Telegram за `broker.lease_check_seconds`.
+- `/proxy/{route}/{*path}` принимает `lease_token` только в `Authorization: Bearer <lease_token>` или `X-Hcl-Lease-Token`. Прокси не читает `x-api-key` и другие заголовки: SDK, который кладёт ключ в `x-api-key` (например, Anthropic), нужно настроить на `Authorization` или добавить `X-Hcl-Lease-Token` вручную. Перед отправкой запроса во внешний API сервер **удаляет** `lease_token` и подставляет реальный секрет согласно `inject_header` / `inject_format` маршрута.
 - Проверка `auth_token` и `lease_token` — доменный `BLAKE3-256` и сравнение через `subtle::ConstantTimeEq`. Неизвестный `client_id` и неверный токен дают одинаковый `401 invalid_credentials`, чтобы нельзя было перечислить тенантов.
 - При несовпадении IP-адреса запроса к `/proxy` с IP, для которого был выпущен лиз (`bind_lease_to_peer_ip: true`), возвращается `403 lease_ip_mismatch`; при истёкшем или отозванном кнопкой в Telegram лизе — `401 lease_expired_or_revoked`.
 
@@ -74,7 +74,7 @@ tags: [api, openapi, http]
 
 - Версия в пути (`/api/v1`). Совместимые изменения — только добавление необязательных полей и новых значений `state` для клиентов, которые их ещё не знают.
 - Изменение смысла существующего поля, удаление поля, ужесточение `pattern` — это `/api/v2`.
-- Сервер не отвергает клиентов по версии в `v1`: `client_version` — метаданные для approver'а, а не механизм контроля.
+- Сервер не отвергает клиентов по версии в `v1`: `client_version` принимается для совместимости и пока не попадает в сообщение approver'у; это не механизм контроля.
 - Новое необязательное поле в ответе не должно ломать старый клиент; `additionalProperties: false` в схемах стоит только там, где расхождение обязано падать (тело конверта и ошибки), чтобы не принять молча испорченный ответ.
 
 ## Пример обмена

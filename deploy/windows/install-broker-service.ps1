@@ -6,7 +6,7 @@
 #
 # Run this script from an elevated PowerShell prompt.
 #
-#   .\install-broker-service.ps1 -ClientPath C:\ProgramData\hermes\vault-client.exe `
+#   .\install-broker-service.ps1 -ClientPath "C:\Program Files\HermesCryptoLock\vault-client.exe" `
 #                                -ConfigPath C:\ProgramData\hermes\vault.yaml
 #
 # Remove with:
@@ -14,7 +14,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$ClientPath = "C:\ProgramData\hermes\vault-client.exe",
+    [string]$ClientPath = "C:\Program Files\HermesCryptoLock\vault-client.exe",
     [string]$ConfigPath = "C:\ProgramData\hermes\vault.yaml",
     [string]$TaskName = "HCL-LeaseBroker"
 )

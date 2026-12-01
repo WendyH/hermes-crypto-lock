@@ -15,7 +15,7 @@ tags: [crypto, x25519, aes-gcm, zeroize]
 
 | Роль | Алгоритм | Параметры | Крейт |
 | --- | --- | --- | --- |
-| Согласование ключа | X25519 (RFC 7748) | Эфемерная пара на каждую сессию с обеих сторон | `x25519-dalek` 3.x (`EphemeralSecret`) |
+| Согласование ключа | X25519 (RFC 7748) | Одноразовая пара на каждую сессию с обеих сторон | `x25519-dalek` 3.x (`StaticSecret`, используется один раз и зануляется) |
 | KDF | HKDF-SHA256 (RFC 5869) | salt — 32 случайных байта, info — строка домена, L = 32 | `hkdf` + `sha2` |
 | AEAD секрета | AES-256-GCM | 256-битный ключ, 96-битный nonce, 128-битный тег | `aes-gcm` 0.10 |
 | AEAD vault-файла | AES-256-GCM | тот же примитив, отдельный file key | `aes-gcm` 0.10 |
@@ -23,7 +23,7 @@ tags: [crypto, x25519, aes-gcm, zeroize]
 | CSPRNG | `OsRng` | Только он, никаких `thread_rng` для ключей и nonce | `rand_core` / `getrandom` |
 | Зануление | `zeroize` | `ZeroizeOnDrop`, volatile-запись без `#[inline]`-элизии | `zeroize` 1.8 |
 
-Выбор X25519 вместо RSA-4096-OAEP зафиксирован в `hcl-goal`: эфемерная пара на сессию даёт forward secrecy (компрометация долгоживущего ключа не раскрывает прошлые выдачи), ключ занимает 32 байта вместо килобайт DER, а генерация на Windows Server 2019 не требует секунд. RSA-ветки в протоколе нет — это осознанный отказ, а не недоделка.
+Выбор X25519 вместо RSA-4096-OAEP зафиксирован в `hcl-goal`: одноразовая пара на сессию даёт forward secrecy (компрометация долгоживущего ключа не раскрывает прошлые выдачи), ключ занимает 32 байта вместо килобайт DER, а генерация на Windows Server 2019 не требует секунд. RSA-ветки в протоколе нет — это осознанный отказ, а не недоделка.
 
 Выбор BLAKE3-256 вместо Argon2id для `auth_token` и `lease_token` обусловлен энтропией входа: оба токена генерируются CSPRNG (`OsRng`) и несут 256 бит случайности, а не выбираются человеком. Медленный KDF (64 МиБ на запрос) не увеличивает стойкость 256-битного ключа, но создаёт тривиальный вектор CPU/OOM DoS при опросе статуса и попытках подбора `client_id`. Доменное хеширование `BLAKE3("hcl/v1/auth-token\0" || token)` и сравнение за константное время (`subtle::ConstantTimeEq`) работают за микросекунды без аллокаций и исключают тайминг-оракул существования профиля (при неизвестном `client_id` сервер считает хеш и сравнивает с фиктивным буфером).
 
@@ -76,7 +76,7 @@ sequenceDiagram
     participant O as Владелец
 
     C->>C: X25519 keygen (RAM)
-    C->>S: POST /session/init {client_id, auth_token, pk_c}
+    C->>S: POST /session/init {client_id, auth_token, client_public_key}
     S->>S: BLAKE3 verify, read HCL1 header, session pending
     S->>T: request approval (direct_count, proxy_count)
     T->>O: сообщение + кнопки [Одобрить / Не пускать]
@@ -99,24 +99,24 @@ sequenceDiagram
 
 1. Прочитать конфиг (`hcl-configuration`), проверить `server_url` (только `https://`), наличие хотя бы одного пина, непустой `auth_token`.
 2. Отключить core dump и, если включена фича `mem-lock`, попытаться заблокировать страницы (best-effort).
-3. Сгенерировать `(sk_c, pk_c) = EphemeralSecret::random_from_rng(OsRng)`.
+3. Сгенерировать `(sk_c, pk_c) = StaticSecret::random_from_rng(OsRng)`; использовать один раз и занулить.
 
 ### Фаза 1 — handshake
 
-Клиент отправляет `POST /api/v1/session/init` с `client_id`, `auth_token`, `pk_c` (base64url, 32 байта) и необязательными метаданными (`client_version`, `platform`, `hostname`). Сервер:
+Клиент отправляет `POST /api/v1/session/init` с `client_id`, `auth_token`, `client_public_key` (base64url, 32 байта) и необязательными метаданными (`client_version`, `platform`, `hostname`). Сервер:
 
 1. Находит профиль по `client_id`, проверяет `enabled`, сверяет `BLAKE3("hcl/v1/auth-token\0" || auth_token)` с `auth_token_hash` за константное время (при отсутствии профиля считает хеш вхолостую).
 2. Применяет лимиты: `max_pending_sessions` на профиль, частоту — на профиль и на адрес пира.
 3. Читает 44-байтный заголовок `HCL1` файла `vault_file_path` (без расшифровки тела), извлекая `direct_count` и `proxy_count`.
-4. Генерирует `session_id` (16 байт CSPRNG), `kdf_salt` (32 байта), `approval_ref` (16 байт) и эфемерную пару `(sk_s, pk_s)`.
+4. Генерирует `session_id` (16 байт CSPRNG), `kdf.salt` (32 байта), `approval_ref` (16 байт) и одноразовую пару `(sk_s, pk_s)`.
 5. Создаёт запись сессии в состоянии `pending` и передаёт метаданные в `telegram-gateway`.
-6. Отвечает `202 Accepted` с `session_id`, `server_public_key`, `kdf_salt`, `expires_at`, `poll_interval_ms`.
+6. Отвечает `202 Accepted` с `session_id`, `server_public_key`, `kdf.salt`, `expires_at`, `poll_interval_ms`.
 
 `sk_s` не покидает процесс и не сериализуется: запись сессии живёт только в RAM, поэтому перезапуск сервера отменяет все незавершённые сессии. Это дешевле, чем защищать ключевой материал в сторадже, и укладывается в TTL две минуты.
 
 ### Фаза 2 — ожидание
 
-Клиент опрашивает `GET /api/v1/session/status/{session_id}` с заголовком `Authorization: Bearer <auth_token>`, начиная через `poll_interval_ms` (по умолчанию 1000 мс). На `5xx` и сетевых ошибках интервал удваивается до 2000 мс; на `401`/`403` клиент завершается немедленно. Общий бюджет ожидания — `expires_at + 5 с`, после чего клиент прекращает опрос.
+Клиент опрашивает `GET /api/v1/session/status/{session_id}` с заголовком `Authorization: Bearer <auth_token>` начиная через `poll_interval_ms` (по умолчанию 1000 мс). На `5xx` и сетевых ошибках интервал не меняется; на `401`/`403` клиент завершается немедленно. Общий дедлайн — `timeout_ms` от старта (по умолчанию 150 000 мс), после чего клиент прекращает опрос.
 
 ### Фаза 3 — вывод ключа
 
@@ -126,7 +126,7 @@ sequenceDiagram
 shared = X25519(sk_local, pk_peer)          // 32 байта
 ```
 
-Сервер обязан отвергнуть результат, для которого `shared.is_contributory() == false` (низкопорядковая точка): в этом случае сессия переходит в `expired`, инициируется событие в логах `severity=error`, клиент получает `422 invalid_public_key` на init.
+Сервер обязан отвергнуть результат, для которого `shared.is_contributory() == false` (низкопорядковая точка): `422 invalid_public_key` возвращается до создания сессии, событие пишется в лог с `severity=error`.
 
 ```
 kdf_salt = 32 случайных байта (CSPRNG, на сессию)
@@ -232,7 +232,7 @@ var  client_id                       // UTF-8, без завершающего �
 - Переход выполняется под мьютексом записи сессии, сравнением текущего состояния и записью (CAS). Первый победивший переход фиксирует исход; всё, что пришло позже, получает отказ.
 - При переходе `pending → approved` сервер один раз формирует `EncryptedEnvelope`, зануляет `sk_s` и открытый текст и кэширует только зашифрованный конверт. Переход `approved → consumed` происходит по `POST /api/v1/session/{id}/ack` от клиента (или в `expired` по `expires_at`), после чего конверт удаляется, а последующие запросы статуса получают `410 session_closed`. Это устраняет потерю уже одобренной выдачи при обрыве соединения на чтении ответа.
 - Жизненный цикл прокси-лиза (`LeaseRecord` в `LeaseStore`) отделён от короткоживущей сессии рукопожатия: после `consumed` сессии сам `lease_token` продолжает работать до `lease_expires_at` либо до нажатия кнопки «🛑 Закрыть доступ» в Telegram (`Revoke`).
-- Sweeper проверяет `expires_at` раз в секунду. Если `now >= expires_at` и состояние `pending`/`approved`, сессия становится `expired`, `sk_s`, `payload` и `approval_ref` зануляются.
+- Sweeper проверяет `expires_at` раз в секунду. Если `now >= expires_at` и состояние `pending`/`approved`, сессия становится `expired`, `sk_s` и `payload` зануляются. `approval_ref` остаётся в записи до удаления по retention, чтобы отклонённый callback не создал новую сессию.
 - `cancelled` неотличим от `expired` для внешнего наблюдателя: оба отдают `200` с `state: expired | cancelled`, и в обоих случаях payload отсутствует.
 
 Запись сессии (только RAM):
@@ -243,7 +243,7 @@ struct SessionRecord {
     client_id: ClientId,
     state: SessionState,
     pk_c: [u8; 32],
-    sk_s: EphemeralSecret,      // зануляется при выходе из pending
+    sk_s: Option<StaticSecret>, // зануляется при выходе из pending
     pk_s: [u8; 32],
     kdf_salt: [u8; 32],
     approval_ref: [u8; 16],
@@ -275,7 +275,7 @@ struct SessionRecord {
 
 | Данные | Где | Механизм | Момент |
 | --- | --- | --- | --- |
-| `sk_c` (X25519) | клиент | `EphemeralSecret` (тип без `Clone`, `ZeroizeOnDrop` внутри) | Drop после вывода KEK |
+| `sk_c` (X25519) | клиент | `StaticSecret` (не `Clone`, зануляется вручную) | Drop после вывода KEK |
 | `shared`, KEK | клиент | `Zeroizing<[u8; 32]>` | Сразу после расшифровки |
 | Открытый текст payload | клиент | `Zeroizing<Vec<u8>>` с предварительным `reserve` | После `flush` |
 | `secrets: BTreeMap<String, Zeroizing<String>>` | клиент | `Zeroize` по значениям, затем `drop` | После записи в `stdout` |
@@ -283,7 +283,7 @@ struct SessionRecord {
 | `auth_token` | клиент | `SecretString` (`secrecy`), `ZeroizeOnDrop` | Drop при выходе |
 | `master_key`, `file_key` | сервер | `Zeroizing<[u8; 32]>` | Drop на выходе из обработчика |
 | Открытый текст vault | сервер | `Zeroizing<Vec<u8>>` | После перешифровки, до записи в сокет |
-| `sk_s` | сервер | `EphemeralSecret` в записи сессии | CAS-переход в терминальное состояние |
+| `sk_s` | сервер | `StaticSecret` в записи сессии, `Option` | CAS-переход в терминальное состояние |
 
 Правила, соблюдение которых проверяется на ревью:
 
