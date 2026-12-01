@@ -130,4 +130,4 @@ cryptographic signature.
 ## License
 
 WTFPL v2 — see [LICENSE](LICENSE). Third-party dependencies keep their own
-licenses.
+licenses; see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

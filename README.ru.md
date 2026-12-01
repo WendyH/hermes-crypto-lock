@@ -126,4 +126,5 @@ Windows: скачайте `install-client.ps1` и `install-helpers.ps1` в од�
 
 ## Лицензия
 
-WTFPL v2 — см. [LICENSE](LICENSE). У сторонних зависимостей свои лицензии.
+WTFPL v2 — см. [LICENSE](LICENSE). У сторонних зависимостей свои лицензии;
+список — [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
