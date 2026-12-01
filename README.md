@@ -16,10 +16,12 @@ AI agents usually run with a `.env` file full of provider keys. On a shared host
 anyone with read access to that file — or to the process environment — has your
 OpenAI, Anthropic or OpenCode account. Rotating a key means touching every host.
 
-HCL moves the key to one hardened server and gives each agent host a revocable
-lease:
+HCL moves the key to one hardened server. In **proxy** mode the agent host holds
+only a revocable lease token; the server injects the key into outbound requests.
+In **direct** mode the host receives the local secret once over IPC, for tools
+that cannot use an HTTP proxy.
 
-- the agent host holds **no long-lived provider key**;
+- the agent host holds **no long-lived provider key** in either mode;
 - every new lease needs a **human decision in Telegram**;
 - the approver can **revoke** an active lease immediately;
 - the proxy can enforce the route, method and path the key is allowed to reach.
@@ -43,22 +45,36 @@ lease:
     │                         ├───────────────────────────► upstream
 ```
 
+Steps 5–7 are the `proxy` path. A `direct` session stops after step 4: the
+envelope contains the local secret and no proxy lease.
+
 Two delivery modes:
 
 - **proxy** — the agent gets a lease token and a `base_url`; the server injects
   the provider key. Best for HTTP APIs and for agents that should never see the
   secret.
-- **direct** — the agent gets a short-lived local secret over a local IPC socket
+- **direct** — the agent gets the local secret once over a local IPC socket
   from the broker. Best for databases and tools that cannot use an HTTP proxy.
+  The value is zeroized by `vault-client` after it is written to `stdout`, but it
+  remains in the memory of the process that consumes it until that process exits
+  or the upstream credential is rotated. Stopping the broker or revoking the
+  lease stops new deliveries, but cannot recall a copy already handed out.
+  Direct secrets do not get a proxy-lease TTL.
 
 Both modes are approved in Telegram. The vault is encrypted at rest with
-X25519 + HKDF-SHA256 + AES-256-GCM; the format is documented in
+AES-256-GCM under a key derived from the master key with HKDF-SHA256; session
+envelopes use X25519 + HKDF-SHA256 + AES-256-GCM. The format is documented in
 [the crypto protocol](docs/engineering/crypto-protocol.md).
 
 ## What it protects — and what it does not
 
-**Protected:** provider API keys on a host that other people can administer. The
-host sees a lease, not the key. A lease can be scoped, expires, and is revocable.
+**Protected:** provider API keys on a host that other people can administer. In
+`proxy` mode the host sees a lease, not the key. In `direct` mode the host
+receives the secret value for the process that needs it; a local administrator
+can read it there. Proxy leases are scoped, expire, and are revocable. A direct
+secret has no proxy TTL; revoking the lease stops new deliveries, but cannot
+erase a copy already in the agent's memory. Rotate the upstream key if that
+matters.
 
 **Not protected:** secrets that already live on the agent host (local passwords,
 SSH keys, files). A local administrator can read them while they are in use. HCL
@@ -69,8 +85,12 @@ vault server, and an attacker who is already root on the agent host.
 
 ## Install
 
-You need a Linux host for the server (systemd) and a Linux or Windows host for
-the client.
+You need:
+
+- a Linux x86_64 host with systemd for the server;
+- a TLS certificate for the server name (`fullchain.pem` + `privkey.pem`);
+- a Telegram bot and the numeric chat id of the approver;
+- a Linux or Windows x86_64 host for each agent.
 
 - **Just want to use it?** Ask your administrator for four values, then follow
   the [user quickstart](docs/user/quickstart.md).
@@ -101,10 +121,12 @@ cryptographic signature.
 
 ## Status
 
-- Version `1.1.0`; Linux x86_64 and Windows x86_64 builds.
+- Version `1.1.0`; Linux x86_64 server and Linux/Windows x86_64 clients.
 - 136 tests across six crates; `cargo audit` is a blocking CI gate.
-- A full end-to-end run against a live Telegram bot has **not** been recorded in
-  this repository. Treat that as an operational acceptance step, not a claim.
+- Live end-to-end approval has been exercised in the author's deployment (Hermes
+  Agent runs on it), but no reproducible transcript or CI test is in this
+  repository. Run the [acceptance check](docs/internal/acceptance.md) on your own
+  bot before a production rollout.
 - macOS is not built or tested. ARM64 is not published.
 
 ## Repository map

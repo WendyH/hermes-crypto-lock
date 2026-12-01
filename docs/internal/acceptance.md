@@ -25,8 +25,9 @@ wall-clock time is not).
 
 ## Manual
 
-These checks are expected before production, but this repository does **not**
-contain a recorded run of them:
+These are exercised manually, not in CI. The author's deployment (Hermes Agent
+runs on HCL) has completed the full Telegram approval cycle; no reproducible
+transcript is stored in this repository.
 
 - a full session against a real Telegram bot;
 - a real upstream provider through the proxy;

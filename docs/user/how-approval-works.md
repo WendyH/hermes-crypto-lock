@@ -27,14 +27,18 @@ secret value.
   agent receives the envelope once.
 - **Deny** — no lease. The agent gets a denial and must not retry in a loop.
 - **Revoke access** — appears after approval and stays for the lease lifetime.
-  Pressing it invalidates the lease immediately, including in-flight proxy
-  requests that have not reached the upstream yet.
+  Pressing it invalidates a proxy lease immediately, including in-flight proxy
+  requests that have not reached the upstream yet. For a direct secret it stops
+  new deliveries; it cannot erase a copy already in the agent's memory.
 
 ## Renewal
 
-A lease has a fixed lifetime. Before it expires, the client may ask for a
+A proxy lease has a fixed lifetime. Before it expires, the client may ask for a
 renewal; that is a **new** human decision, not an automatic extension. If you
-deny a renewal, the broker stops asking until a new session is started.
+deny a renewal, the broker stops asking until a new session is started. Direct
+secrets have no proxy TTL: they stay in the consuming process until it exits or
+the provider key is rotated. Revoking stops new deliveries but cannot erase a
+copy already handed out.
 
 ## If you did not request it
 

@@ -29,8 +29,9 @@ ARM64 are not claimed until they are built and tested.
 
 ## Maturity
 
-`1.1.0` is a working release with a live-Telegram acceptance step that is not
-recorded in the repository. The docs say so instead of claiming a completed E2E.
+`1.1.0` is a working release. The live Telegram approval cycle has been exercised
+in the author's deployment (Hermes Agent runs on it); no reproducible transcript
+is stored in the repository, and the docs say so instead of claiming a CI E2E.
 
 ## Integrations
 

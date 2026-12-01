@@ -34,10 +34,15 @@ sudo runuser -u hermes-crypto-lock -- bash -c '
     vault set --client hermes-win-prod-01 --proxy OPENAI_API_KEY'
 
 # header only: counts, generation, salt — no decryption
-hcl-server --config /etc/hermes-crypto-lock/server.yaml vault show-meta --client hermes-win-prod-01
+sudo runuser -u hermes-crypto-lock -- bash -c '
+  set -a; . /etc/hermes-crypto-lock/server.env; set +a
+  hcl-server --config /etc/hermes-crypto-lock/server.yaml \
+    vault show-meta --client hermes-win-prod-01'
 
 # verify the file can be decrypted with the current key
-hcl-server --config /etc/hermes-crypto-lock/server.yaml check
+sudo runuser -u hermes-crypto-lock -- bash -c '
+  set -a; . /etc/hermes-crypto-lock/server.env; set +a
+  hcl-server --config /etc/hermes-crypto-lock/server.yaml check'
 ```
 
 `vault show-meta` prints `format_version`, not the crate version.

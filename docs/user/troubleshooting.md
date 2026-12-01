@@ -2,7 +2,7 @@
 
 Find the symptom; the cause is usually in the first two lines.
 
-## No Telegram message after starting the broker
+## No Telegram message after the agent asks for a lease
 
 - The broker logs `approval_channel_unavailable` or a Telegram error. Check the
   bot token and that the server can reach `api.telegram.org`.

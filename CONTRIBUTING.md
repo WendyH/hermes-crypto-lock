@@ -23,9 +23,13 @@ cargo audit
 
 PowerShell installer tests:
 
+```bash
+bash deploy/tests/install-client.test.sh
+```
+
 ```powershell
-pwsh -File deploy/tests/install-client.test.ps1
-pwsh -File deploy/tests/install-client.ps1.test.ps1
+pwsh -File deploy/tests/install-client-params.tests.ps1
+pwsh -File deploy/tests/install-helpers.tests.ps1
 ```
 
 If a command is not available on your platform, say so in the pull request and

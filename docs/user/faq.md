@@ -2,7 +2,9 @@
 
 **Do I need to know what a lease is?**
 No. A lease is a temporary pass. You approve it in Telegram; the agent uses it
-until it expires or you revoke it.
+until it expires or you revoke it. Proxy leases expire. A direct secret has no
+proxy TTL; it stays in the process until that process exits or the provider key
+is rotated, and revoking only stops new deliveries.
 
 **Where is my API key?**
 On the vault server, encrypted. It is not in the agent's `.env`, config or
@@ -10,20 +12,26 @@ environment. The agent receives a lease token or a one-time local secret.
 
 **Can the agent read the key if it tries?**
 In `proxy` mode, no: the key is injected by the server. In `direct` mode the agent
-receives the secret value, but only for the lifetime of the lease and only once
-per approval.
+receives the secret value once per approval; it stays in that process's memory
+until the process exits or the provider key is rotated. Revoking the lease stops
+new deliveries but cannot erase a copy already delivered.
 
 **What happens if I press "Deny"?**
 No lease is issued. The agent gets a denial and must stop asking until a new
 session is started.
 
 **What happens when the lease expires?**
-The proxy rejects the token and the broker stops answering. A renewal is a new
-request that you approve or deny.
+For proxy secrets, the proxy rejects the token and the broker stops answering. A
+direct secret has no proxy TTL; a delivered value stays valid until the consuming
+process exits or the provider key is rotated. Revoking stops new deliveries but
+cannot recall a copy already handed out. A renewal is a new request that you
+approve or deny.
 
 **Can I revoke after approving?**
 Yes. The "Revoke access" button stays under the message for the lease lifetime.
-Revocation is immediate.
+Revocation is immediate for a proxy lease. For a direct secret it stops new
+deliveries, but cannot erase a copy already in the agent's memory; rotate the
+provider key if that matters.
 
 **Does the Telegram message contain the key?**
 Never. It contains the computer name, address, route names, duration and a

@@ -82,7 +82,6 @@ Linux `/etc/hermes-crypto-lock/vault.yaml`.
 | `HERMES_MASTER_KEY` | server | 32-byte base64 master key; required for `vault` and `serve` |
 | `HCL_CLIENT_CONFIG` | client | config path when `--config` is absent |
 | `HCL_BROKER_SOCKET` | plugin | fallback socket when the Hermes config has none |
-| `TELEGRAM_BOT_TOKEN` | server | shared bot token (preferred over the YAML field) |
 | `RUST_LOG` | both | log filter; `info` shows startup lines |
 
 ## Hot reload

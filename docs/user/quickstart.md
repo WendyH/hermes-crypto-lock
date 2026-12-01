@@ -51,13 +51,19 @@ sudo bash install-client.sh --broker --user "$USER"
 `--user` must be the account that runs the agent: the broker socket is `0600`
 and only that account can open it.
 
-The Linux installer does **not** install the Hermes plugin. Copy it manually if
-you use Hermes:
+The Linux installer does **not** install the Hermes plugin. The release archive
+contains it; download and unpack the archive, then copy the `hcl/` directory:
 
 ```bash
-mkdir -p "$HOME/.hermes/plugins"
-cp -r integrations/hermes/hcl "$HOME/.hermes/plugins/hcl"
+gh release download v1.1.0 -R WendyH/hermes-crypto-lock \
+  -p 'hermes-crypto-lock-1.1.0-x86_64-unknown-linux-gnu.tar.gz'
+tar -xzf hermes-crypto-lock-1.1.0-x86_64-unknown-linux-gnu.tar.gz
+mkdir -p "${HERMES_HOME:-$HOME/.hermes}/plugins"
+cp -r hermes-crypto-lock-1.1.0/integrations/hermes/hcl \
+  "${HERMES_HOME:-$HOME/.hermes}/plugins/hcl"
 ```
+
+Do not copy `secrets_hcl.py` as the plugin; it is a diagnostic CLI.
 
 Then enable `secrets.hcl` in the Hermes config as described in
 [Hermes integration](../engineering/hermes-integration.md).
