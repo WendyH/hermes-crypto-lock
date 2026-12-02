@@ -1,0 +1,25 @@
+server_url: "https://vault.example.com:8443"
+client_id: "hermes-win-prod-01"
+auth_token: "hcl_v1_REPLACE_WITH_43_CHARS"
+
+tls:
+  verify_platform_roots: true
+  pin_sha256:
+    - "REPLACE_WITH_BASE64URL_SHA256_OF_SPKI"
+  # ca_file: '/etc/hermes-crypto-lock/private-ca.pem'  # требует verify_platform_roots: false
+
+timeout_ms: 150000
+poll_interval_ms: 1000
+
+# Нужно только для --broker / --token / --secrets (см. hcl-hermes-integration)
+broker:
+  # Linux: /run/hermes-crypto-lock/broker.sock
+  # Windows: \\.\pipe\hcl-<client_id>
+  socket: '/run/hermes-crypto-lock/broker.sock'
+  renew_before_seconds: 600   # 60..=3600; лог lease_expiring / авто-запрос renew
+  auto_renew: false           # продление — всегда новое решение человека
+  lease_check_seconds: 10     # 5..=60; опрос GET /api/v1/lease/status
+
+log:
+  level: "warn"
+  file: null

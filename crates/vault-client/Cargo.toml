@@ -1,0 +1,65 @@
+[package]
+name = "vault-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Hermes Crypto Lock command-helper client"
+
+[[bin]]
+name = "vault-client"
+path = "src/main.rs"
+
+[dependencies]
+hcl-config.workspace = true
+hcl-core.workspace = true
+aes-gcm.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+clap.workspace = true
+dirs.workspace = true
+hkdf.workspace = true
+rand_core.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+rustls-platform-verifier.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+webpki-roots.workspace = true
+x25519-dalek.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+approval.workspace = true
+axum.workspace = true
+axum-server.workspace = true
+rcgen.workspace = true
+tempfile.workspace = true
+vault-server = { path = "../vault-server" }
+
+[features]
+default = []
+anti-debug = []
+mem-lock = []
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }

@@ -1,0 +1,133 @@
+# Hermes Crypto Lock
+
+**Keep long-lived API keys off the machines that run AI agents.**
+
+Hermes Crypto Lock (HCL) is a small secrets vault with a human approval step. An
+agent asks for a key; you approve the request in Telegram; the agent receives a
+short-lived lease instead of the key itself. The real credential never leaves the
+vault server, and an egress proxy injects it into outbound requests.
+
+> **Name note:** HCL here means *Hermes Crypto Lock*, not HashiCorp Configuration
+> Language. The binaries are `hcl-server` and `vault-client`.
+
+## The problem
+
+AI agents usually run with a `.env` file full of provider keys. On a shared host,
+anyone with read access to that file — or to the process environment — has your
+OpenAI, Anthropic or OpenCode account. Rotating a key means touching every host.
+
+HCL moves the key to one hardened server and gives each agent host a revocable
+lease:
+
+- the agent host holds **no long-lived provider key**;
+- every new lease needs a **human decision in Telegram**;
+- the approver can **revoke** an active lease immediately;
+- the proxy can enforce the route, method and path the key is allowed to reach.
+
+## How it works
+
+```text
+ AI agent                vault server                  Telegram
+    │                         │                            │
+    │ 1. init (X25519 pk)     │                            │
+    ├────────────────────────►│ 2. approval request        │
+    │                         ├───────────────────────────►│
+    │                         │ 3. "Approve" / "Deny"      │
+    │                         │◄───────────────────────────┤
+    │ 4. one-time envelope    │                            │
+    │◄────────────────────────┤                            │
+    │ 5. lease token + base_url                            │
+    │                         │                            │
+    │ 6. GET /proxy/openai/v1/models  (lease token)        │
+    ├────────────────────────►│ 7. inject real key         │
+    │                         ├───────────────────────────► upstream
+```
+
+Two delivery modes:
+
+- **proxy** — the agent gets a lease token and a `base_url`; the server injects
+  the provider key. Best for HTTP APIs and for agents that should never see the
+  secret.
+- **direct** — the agent gets a short-lived local secret over a local IPC socket
+  from the broker. Best for databases and tools that cannot use an HTTP proxy.
+
+Both modes are approved in Telegram. The vault is encrypted at rest with
+X25519 + HKDF-SHA256 + AES-256-GCM; the format is documented in
+[the crypto protocol](docs/engineering/crypto-protocol.md).
+
+## What it protects — and what it does not
+
+**Protected:** provider API keys on a host that other people can administer. The
+host sees a lease, not the key. A lease can be scoped, expires, and is revocable.
+
+**Not protected:** secrets that already live on the agent host (local passwords,
+SSH keys, files). A local administrator can read them while they are in use. HCL
+does not claim otherwise.
+
+Also out of scope: a compromised Telegram account or bot token, a compromised
+vault server, and an attacker who is already root on the agent host.
+
+## Install
+
+You need a Linux host for the server (systemd) and a Linux or Windows host for
+the client.
+
+- **Just want to use it?** Ask your administrator for four values, then follow
+  the [user quickstart](docs/user/quickstart.md).
+- **Setting up the server?** Start with
+  [server installation](docs/admin/install.md).
+- **Reading the code?** Start with the
+  [engineering index](docs/engineering/index.md).
+- **All documentation:** [docs/index.md](docs/index.md).
+
+```bash
+# get the installers
+gh release download v1.1.0 -R WendyH/hermes-crypto-lock \
+  -p install-server.sh -p install-client.sh -p install-client.ps1 -p install-helpers.ps1
+
+# server (Linux, root)
+sudo bash install-server.sh --version 1.1.0
+
+# client (Linux)
+sudo bash install-client.sh --version 1.1.0 --broker --user "$USER"
+```
+
+Windows: download `install-client.ps1` and `install-helpers.ps1` into one folder
+and run `.\install-client.ps1 -Version 1.1.0` as Administrator.
+
+The installers download the release, verify its SHA-256 checksum, write the
+config and, on Windows, install the Hermes plugin. They do **not** verify a
+cryptographic signature.
+
+## Status
+
+- Version `1.1.0`; Linux x86_64 and Windows x86_64 builds.
+- 136 tests across six crates; `cargo audit` is a blocking CI gate.
+- A full end-to-end run against a live Telegram bot has **not** been recorded in
+  this repository. Treat that as an operational acceptance step, not a claim.
+- macOS is not built or tested. ARM64 is not published.
+
+## Repository map
+
+| Path | What is there |
+| --- | --- |
+| `crates/hcl-core` | crypto, vault container, wire types |
+| `crates/hcl-config` | schemas and validation |
+| `crates/vault-server` | API, leases, egress proxy, admin CLI |
+| `crates/vault-client` | one-shot delivery, broker, `--token` / `--secrets` |
+| `crates/telegram-gateway` | approval channel |
+| `integrations/hermes` | Hermes secret-source plugin |
+| `integrations/opencode` | local relay plugin for OpenCode |
+| `deploy/` | installers, examples, systemd units |
+| `specs/` | normative API, config, crypto and acceptance specs |
+
+## Security and contributing
+
+- Report vulnerabilities privately: see [SECURITY.md](SECURITY.md).
+- Development setup and the local gate: [CONTRIBUTING.md](CONTRIBUTING.md).
+- The threat model is in [docs/engineering/threat-model.md](docs/engineering/threat-model.md).
+
+## License
+
+WTFPL v2 — see [LICENSE](LICENSE). Third-party dependencies keep their own
+licenses; see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

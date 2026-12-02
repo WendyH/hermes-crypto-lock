@@ -1,0 +1,10 @@
+target/
+.thinkrail/context/TASK-*.md
+__pycache__/
+*.py[cod]
+dist/
+.env
+*.log
+.DS_Store
+*.pem
+*.key

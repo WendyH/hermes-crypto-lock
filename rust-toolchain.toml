@@ -1,0 +1,5 @@
+# Pin the toolchain so a new `stable` release cannot turn a green build red:
+# clippy lints are added in minor releases, and the repo gates on `-D warnings`.
+[toolchain]
+channel = "1.91.1"
+components = ["rustfmt", "clippy"]

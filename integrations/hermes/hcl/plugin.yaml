@@ -1,0 +1,13 @@
+name: hcl
+label: Hermes Crypto Lock
+kind: standalone
+version: 1.1.0
+description: >
+  Bulk secret source that reads direct secrets once from the local
+  vault-client lease broker over the HCL IPC v1 named pipe/Unix socket.
+requires_hermes: ">=0.22.7"
+requires_env: []
+optional_env:
+  - name: HCL_BROKER_SOCKET
+    description: "Broker named pipe or Unix socket path (fallback when secrets.hcl.socket is unset)"
+    password: false

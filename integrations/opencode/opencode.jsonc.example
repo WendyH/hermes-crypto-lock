@@ -1,0 +1,32 @@
+// Example OpenCode 2.4.3 config for the HCL proxy.
+// Copy the object into %USERPROFILE%\.config\opencode\opencode.jsonc and
+// replace <ABS_PATH_TO_REPO> with the absolute path to this repository.
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "hcl/hy4-flash-free",
+  "providers": {
+    "hcl": {
+      "name": "HCL",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        // The hcl-lease plugin starts this loopback relay inside OpenCode.
+        "baseURL": "http://127.0.0.1:38999/v1",
+        // Placeholder only. The relay removes Authorization; HCL injects the
+        // real OPENCODE_GO_KEY on the VPS.
+        "apiKey": "hcl"
+      },
+      "models": {
+        "hy4-flash-free": {
+          "name": "hy4-flash-free",
+          // Current OpenCode Go upstream lists hy4-flash. Keep the
+          // user-facing model ID stable and send the upstream ID explicitly.
+          "modelID": "hy4-flash"
+        }
+      }
+    }
+  },
+  // OpenCode 2.4.3 resolves a local plugin directory, not a single file.
+  "plugins": [
+    "<ABS_PATH_TO_REPO>/integrations/opencode/hcl-lease-plugin"
+  ]
+}
