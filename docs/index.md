@@ -2,9 +2,13 @@
 
 Choose the path that matches what you are doing.
 
-**Language:** most guides are English. The two detailed server runbooks,
-[install](admin/install.md) and [operations](admin/operations.md), are in
-Russian; commands, paths and configuration keys are identical in both languages.
+**Language:** the front door, user guides, admin checklists and engineering
+summaries are English. The deep normative material is Russian: `specs/*.md`,
+`crates/*/SPEC.md`, [architecture](engineering/architecture.md),
+[product](engineering/product.md), [glossary](reference/glossary.md), and the two
+detailed server runbooks [install](admin/install.md) and
+[operations](admin/operations.md). English pages summarise those specs and link
+to them; commands, paths and configuration keys are identical in both languages.
 
 ## I want to use it
 
@@ -43,6 +47,7 @@ You run an AI agent and an administrator has already set up the vault server.
 - [Development](engineering/development.md)
 - [Testing](engineering/testing.md)
 - [Release process](engineering/release.md)
+- [Design decisions](internal/decisions.md) — licence, modes, release history
 
 ## Reference
 

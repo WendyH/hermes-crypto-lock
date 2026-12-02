@@ -10,6 +10,7 @@ User=@USER@
 Group=@USER@
 EnvironmentFile=@CONFIG_DIR@/server.env
 ExecStart=@PREFIX@/bin/hcl-server --config @CONFIG_DIR@/server.yaml serve
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s
 UMask=0077

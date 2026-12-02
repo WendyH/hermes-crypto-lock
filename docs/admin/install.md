@@ -11,7 +11,7 @@ runbook (ротация, отзыв, типовые ошибки) — в
 | Файл | Назначение |
 | --- | --- |
 | `hermes-crypto-lock-<ver>-x86_64-unknown-linux-gnu.tar.gz` | сервер и клиент для Linux x86_64 |
-| `hermes-crypto-lock-<ver>-x86_64-pc-windows-msvc.zip` | клиент и сервер для Windows x86_64 |
+| `hermes-crypto-lock-<ver>-x86_64-pc-windows-msvc.zip` | клиент для Windows x86_64 (сервер под Windows не поддерживается) |
 | `install-server.sh` | установщик сервера (Linux, systemd) |
 | `install-client.sh` | установщик клиента и broker-юнита (Linux) |
 | `install-client.ps1` | установщик клиента и задачи планировщика (Windows) |
@@ -147,7 +147,7 @@ Environment="ALL_PROXY=socks5h://user:password@proxy.example:1080"
 Пин SPKI для клиента:
 
 ```bash
-openssl x509 -in /etc/hermes-crypto-lock/tls/cert.pem -noout -pubkey \
+openssl x509 -in /etc/hermes-crypto-lock/tls/fullchain.pem -noout -pubkey \
   | openssl pkey -pubin -outform der \
   | openssl dgst -sha256 -binary \
   | openssl base64 -A | tr '+/' '-_' | tr -d '='
@@ -312,9 +312,6 @@ Releases в браузере и положите в одну папку.
 `-ServerUrl`, `-ClientId`, `-AuthToken` (лучше через `$env:HCL_AUTH_TOKEN`),
 `-Pin` и `-NoPrompt`. Краткий путь — [quickstart](../user/quickstart.md).
 
-Если `gh` нет — скачайте `install-client.ps1` из Releases в браузере; токен всё
-равно нужен, чтобы установщик забрал zip и `SHA256SUMS`.
-
 Скрипт:
 
 - скачивает zip релиза и сверяет SHA-256 с `SHA256SUMS`;
@@ -355,6 +352,9 @@ Releases в браузере и положите в одну папку.
 & "$env:ProgramFiles\HermesCryptoLock\vault-client.exe" --config C:\ProgramData\hermes\vault.yaml
 ```
 
+Для пользовательской установки (`-Dest`/`-ConfigDir` в `%LOCALAPPDATA%`)
+подставьте эти пути вместо `Program Files` и `ProgramData`.
+
 ## Подключение Hermes Agent
 
 Провайдер через прокси (настоящий ключ остаётся на VPS):
@@ -367,17 +367,19 @@ providers:
     key_cmd: "vault-client --token --route openai --config /etc/hermes-crypto-lock/vault.yaml"
 ```
 
-Secret-source плагин для `direct`-секретов: скопируйте
-`integrations/hermes/secrets_hcl.py` в каталог плагинов Hermes как
-`secrets.hcl` (см. `integrations/hermes/README.md`). Плагин читает значения
-через тот же IPC один раз на старте и не пишет в `os.environ`.
+Secret-source плагин для `direct`-секретов: скопируйте **каталог**
+`integrations/hermes/hcl` в `<HERMES_HOME>/plugins/hcl` (в нём `plugin.yaml`,
+`__init__.py`, `broker.py`). Файл `integrations/hermes/secrets_hcl.py` —
+диагностический CLI, а не плагин: переименовывать его в `secrets.hcl` нельзя.
+Плагин читает значения через тот же IPC один раз на старте и не пишет в
+`os.environ`.
 
 ## Проверка после установки
 
 Сначала смотрите, что видно человеку: в Telegram придёт сообщение «Вас просят пустить программу к ключам» с именем компьютера, адресом и кнопками «Одобрить» / «Не пускать». Нажмите «Одобрить» — и рядом простым текстом появится «Готово…». Только после этого проверяйте технические детали:
 
 1. `curl -s https://<server>/api/v1/health` → `{"status":"ok"}` (сервер отвечает).
-2. `hcl-server check` → код `0` (настройки в порядке).
+2. `sudo runuser -u hermes-crypto-lock -- bash -c 'set -a; . /etc/hermes-crypto-lock/server.env; set +a; /opt/hermes-crypto-lock/bin/hcl-server --config /etc/hermes-crypto-lock/server.yaml check'` → код `0` (настройки в порядке).
 3. `vault-client` (одноразово) → ровно один JSON в `stdout`, в Telegram пришёл запрос. Это нормально: эту строку читает Hermes, человеку рядом выводится обычное «Готово».
 4. «Одобрить» → клиент завершился `0`; «Не пускать» → код `6`.
 5. `curl -H "Authorization: Bearer <lease_token>" https://<server>/proxy/<route>/...` → ответ сервиса в интернете; после нажатия «🛑 Закрыть доступ» — `401 lease_expired_or_revoked`.

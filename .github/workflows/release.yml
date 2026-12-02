@@ -83,7 +83,7 @@ jobs:
           $version = $env:GITHUB_REF_NAME -replace '^v',''
           $root = "dist\hermes-crypto-lock-$version"
           New-Item -ItemType Directory -Force -Path "$root\bin","$root\deploy\windows","$root\integrations\hermes" | Out-Null
-          Copy-Item target\release\vault-client.exe,target\release\hcl-server.exe "$root\bin\"
+          Copy-Item target\release\vault-client.exe "$root\bin\"
           Copy-Item deploy\install-client.ps1,deploy\install-helpers.ps1,deploy\vault.example.yaml,deploy\README.md "$root\deploy\"
           Copy-Item deploy\windows\install-broker-service.ps1 "$root\deploy\windows\"
           Copy-Item README.md "$root\"

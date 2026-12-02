@@ -7,15 +7,18 @@ made, so treat its token and the approver list as part of the security boundary.
 
 1. Open [@BotFather](https://t.me/BotFather), send `/newbot`, choose a name and a
    username.
-2. Copy the token. Do not put it in `server.yaml`; put it in
-   `/etc/hermes-crypto-lock/server.env` as `TELEGRAM_BOT_TOKEN=...`, mode `0600`.
+2. Copy the token into `telegram_shared_bot_token` in
+   `/etc/hermes-crypto-lock/server.yaml` (mode `0640`, owner
+   `root:hermes-crypto-lock`). For `telegram.mode: dedicated`, put it in that
+   profile's `telegram.bot_token` instead. Do not use a `TELEGRAM_BOT_TOKEN`
+   environment variable: the server does not read one.
 3. Add the bot to the chat that will receive approvals. For a group, give it
    permission to send messages.
 4. Get the chat id (negative for groups, e.g. `-1001234567890`) and, for forum
    topics, the thread id.
 
-The server reads `TELEGRAM_BOT_TOKEN` from the environment. `systemctl show
-hcl-server -p Environment` must not print it; the unit uses `EnvironmentFile`.
+The token is in the config file, readable by the service account only. Check the
+permissions rather than assuming `systemctl show` hides anything.
 
 ## Shared vs dedicated
 
@@ -51,7 +54,8 @@ After starting the server, trigger a session from a client. If nothing arrives:
 ## Rotate the token
 
 1. `/revoke` in BotFather, create a new token.
-2. Replace `TELEGRAM_BOT_TOKEN` in `server.env`.
+2. Replace `telegram_shared_bot_token` in `server.yaml` (or the dedicated
+   profile's `telegram.bot_token`).
 3. `systemctl restart hcl-server`.
 4. Old approval messages stop working; active leases remain valid until expiry
    or revocation.

@@ -9,12 +9,15 @@ encrypted on the vault server. The agent host receives one of:
 
 - a **lease token** and a `base_url` for the egress proxy — the key is injected
   server-side and never reaches the host;
-- a **short-lived direct secret** over a local IPC socket, handed out once and
-  zeroized after use.
+- a **direct secret** delivered once over a local IPC socket and zeroized by
+  `vault-client` after it is written to `stdout`.
 
 In both cases the host does not hold the long-lived key in a file or environment
-variable. The lease is scoped to routes, expires, and can be revoked from
-Telegram.
+variable. A proxy lease is scoped to routes, expires, and can be revoked from
+Telegram. A direct secret has no proxy TTL: it remains in the consuming process
+until that process exits or the upstream credential is rotated. Stopping the
+broker or revoking the lease stops new deliveries; it cannot recall a copy
+already handed out.
 
 ## Not protected
 

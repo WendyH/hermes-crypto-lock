@@ -43,8 +43,9 @@ The plaintext payload is a JSON object:
 ```
 
 For a `direct`-only profile, `proxies` is empty and `lease_expires_at` is
-`null`; the broker keeps the secrets until the process stops or the approver
-revokes them.
+`null`; the broker keeps its copy until the process stops or the approver
+revokes it. A copy already delivered to the consumer is outside the broker's
+control.
 
 The AAD binds `client_id`, `session_id`, `pk_c`, `pk_s` and the salt. A different
 session or key produces a decryption failure, not a partial payload.

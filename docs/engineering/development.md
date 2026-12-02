@@ -25,11 +25,15 @@ python scripts/validate_specs.py
 cargo audit
 ```
 
-The PowerShell installer tests are separate:
+The installer tests are separate:
+
+```bash
+bash deploy/tests/install-client.test.sh
+```
 
 ```powershell
-pwsh -File deploy/tests/install-client.test.ps1
-pwsh -File deploy/tests/install-client.ps1.test.ps1
+pwsh -File deploy/tests/install-client-params.tests.ps1
+pwsh -File deploy/tests/install-helpers.tests.ps1
 ```
 
 ## Layout

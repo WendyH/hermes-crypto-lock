@@ -7,8 +7,8 @@ This folder is a self-contained build. Full documentation:
 
 | Path | Contents |
 | --- | --- |
-| `bin/hcl-server` | vault server, API, proxy, admin CLI |
-| `bin/vault-client` | one-shot client, broker, `--token` / `--secrets` |
+| `bin/hcl-server` | vault server, API, proxy, admin CLI (Linux archive only) |
+| `bin/vault-client` | one-shot client, broker, `--token` / `--secrets` (both archives) |
 | `deploy/install-server.sh` | Linux server installer (systemd) |
 | `deploy/install-client.sh` | Linux client installer |
 | `deploy/install-client.ps1` | Windows client installer (needs `install-helpers.ps1`) |

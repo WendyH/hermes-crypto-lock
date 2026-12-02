@@ -14,10 +14,11 @@ The suite covers:
 - broker IPC, `--token`, `--secrets`, zeroization and oversized responses;
 - installer helper parsing (PowerShell tests, separate).
 
-## What is not covered
+## What is not automated
 
-- A full cycle against a live Telegram bot. The acceptance spec marks this as
-  **not done**; it is an operational step, not a CI test.
+- A full cycle against a live Telegram bot. It has been exercised manually in the
+  author's deployment (Hermes Agent runs on it), but there is no reproducible
+  transcript or CI job; run it as an operational acceptance step.
 - macOS and ARM64.
 - A real upstream provider in CI. The proxy tests use a local stub.
 - Long-running soak or fuzzing.

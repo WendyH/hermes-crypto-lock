@@ -87,7 +87,9 @@ openssl x509 -in fullchain.pem -noout -pubkey \
 ## 6. Проверка и запуск сервера
 
 ```bash
-hcl-server --config /etc/hermes-crypto-lock/server.yaml check
+sudo runuser -u hermes-crypto-lock -- bash -c '
+  set -a; . /etc/hermes-crypto-lock/server.env; set +a
+  hcl-server --config /etc/hermes-crypto-lock/server.yaml check'
 HERMES_MASTER_KEY='...' hcl-server --config /etc/hermes-crypto-lock/server.yaml serve
 ```
 
@@ -110,7 +112,8 @@ vault-client --config C:\ProgramData\hermes\vault.yaml
 ```
 
 При ошибке `stdout` пуст, причина — в `stderr` и файле лога. Коды: `2` конфиг, `3` нет конфига,
-`4` сеть/TLS/пин, `5` токен или профиль, `6` отказ approver'а, `7` таймаут, `8` криптография.
+`4` сеть/TLS/пин, `5` токен или профиль, `6` отказ approver'а, `7` таймаут, `8` криптография,
+`9` сессия закрыта, `10` rate limit.
 
 ### 7.2 Broker (рекомендуется для Hermes)
 
