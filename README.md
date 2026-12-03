@@ -119,6 +119,17 @@ and a systemd unit. Provider secrets and clients are added afterwards with
 `hcl server provider add`, `hcl server secret set` and `hcl server client add`.
 A client either redeems a `hcl://enroll/…` code or asks for approval with
 `hcl login https://host:9443 --pin … --client <id> --ca cert.pem`.
+
+On Windows the client installer is per-user (no admin rights):
+
+```powershell
+irm https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install-hcl.ps1 -OutFile install-hcl.ps1
+.\install-hcl.ps1 -JoinUri "hcl://enroll/…"
+# or: .\install-hcl.ps1 -ServerUrl https://host:9443 -Pin … -ClientId hcl-win-prod-02 -CaFile cert.pem
+```
+
+It unpacks `hcl.exe` under `%LOCALAPPDATA%\HCL\bin`, adds it to the user `PATH`,
+joins/logs in, installs the per-user `HCL-Broker` task and runs `hcl doctor`.
 `specs/v2-status.md` lists what the alpha does and what is still missing.
 
 ### 1.2 installers

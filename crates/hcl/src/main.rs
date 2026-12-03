@@ -31,7 +31,7 @@ enum Command {
     Server(server::ServerArgs),
     /// Join a server with a one-time URI.
     Join(client::JoinArgs),
-    /// Device login (not available in this build).
+    /// Ask the server to approve this device in Telegram.
     Login(client::LoginArgs),
     /// Show the current lease.
     Status(client::ClientArgs),

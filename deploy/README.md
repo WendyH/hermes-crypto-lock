@@ -14,6 +14,7 @@ This folder is a self-contained build. Full documentation:
 | `deploy/install-server.sh` | Linux server installer (systemd) |
 | `deploy/install-client.sh` | Linux client installer |
 | `deploy/install-client.ps1` | Windows client installer (needs `install-helpers.ps1`) |
+| `deploy/install-hcl.ps1` | Windows client one-liner for 2.0 (`hcl` + per-user broker) |
 | `deploy/systemd/` | systemd units; `.in` files are filled by the installer |
 | `deploy/windows/` | scheduled-task registration for the broker |
 | `deploy/server.example.yaml` | server config reference |
@@ -35,6 +36,20 @@ curl -fsSL https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/depl
 The script downloads `bin/hcl`, creates `/etc/hermes-crypto-lock/config.toml`
 and `/var/lib/hermes-crypto-lock`, installs the `hcl.service` unit and starts it.
 It does not re-run setup on upgrades and never restarts an existing service.
+
+2.0 alpha client (Windows, per-user, no admin):
+
+```powershell
+irm https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install-hcl.ps1 -OutFile install-hcl.ps1
+.\install-hcl.ps1 -JoinUri "hcl://enroll/..."
+# or device login:
+.\install-hcl.ps1 -ServerUrl https://203.0.113.10:9443 -Pin ... `
+  -ClientId hcl-win-prod-02 -CaFile cert.pem
+```
+
+It installs `hcl.exe` under `%LOCALAPPDATA%\HCL\bin`, joins or logs in, installs
+the per-user `HCL-Broker` task and runs `hcl doctor`. Pass `-NoBroker` to skip
+the task, `-SkipJoin` to only install the binary, `-Force` to replace a config.
 
 1.2 server (Linux, root):
 
