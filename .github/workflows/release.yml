@@ -29,7 +29,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Build release binaries
-        run: cargo build --release -p vault-server -p vault-client
+        run: cargo build --release -p hcl -p vault-server -p vault-client
 
       - name: Package
         shell: bash
@@ -38,7 +38,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           root="dist/hermes-crypto-lock-${version}"
           mkdir -p "$root/bin" "$root/deploy/systemd" "$root/deploy/windows" "$root/integrations/hermes"
-          cp target/release/hcl-server target/release/vault-client "$root/bin/"
+          cp target/release/hcl target/release/hcl-server target/release/vault-client "$root/bin/"
           cp deploy/install-server.sh deploy/install-client.sh deploy/install-client.ps1 \
              deploy/install-helpers.ps1 deploy/server.example.yaml deploy/vault.example.yaml deploy/README.md "$root/deploy/"
           cp deploy/systemd/*.in "$root/deploy/systemd/"
@@ -74,7 +74,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build release binaries
-        run: cargo build --release -p vault-server -p vault-client
+        run: cargo build --release -p hcl -p vault-server -p vault-client
 
       - name: Package
         shell: pwsh
@@ -83,6 +83,7 @@ jobs:
           $version = $env:GITHUB_REF_NAME -replace '^v',''
           $root = "dist\hermes-crypto-lock-$version"
           New-Item -ItemType Directory -Force -Path "$root\bin","$root\deploy\windows","$root\integrations\hermes" | Out-Null
+          Copy-Item target\release\hcl.exe "$root\bin\"
           Copy-Item target\release\vault-client.exe "$root\bin\"
           Copy-Item deploy\install-client.ps1,deploy\install-helpers.ps1,deploy\vault.example.yaml,deploy\README.md "$root\deploy\"
           Copy-Item deploy\windows\install-broker-service.ps1 "$root\deploy\windows\"
