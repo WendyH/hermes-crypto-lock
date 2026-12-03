@@ -13,10 +13,10 @@ The server is a Linux systemd service. The client runs on Linux and Windows.
 
 ## Versions
 
-- Workspace version: `1.1.0`.
+- Workspace version: `1.2.0`.
 - Wire schema: `schema_version: 1`.
 - Vault format: `HCL1`, `format_version: 1`.
-- Hermes plugin: `1.1.0`, `requires_hermes >= 0.22.7`.
+- Hermes plugin: `1.2.0`, `requires_hermes >= 0.22.7`.
 - OpenCode relay: tested with OpenCode 2.4.3, Node 20+.
 - ThinkRail: tested with 0.5.0 / pi 1.6.1 / Bun 1.4.4 on Windows.
 

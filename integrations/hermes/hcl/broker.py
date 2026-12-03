@@ -28,6 +28,13 @@ class ProtocolError(RuntimeError):
     """The broker speaks a different IPC version or a malformed response."""
 
 
+class BrokerRejected(RuntimeError):
+    """The broker answered with an explicit error object."""
+
+
+ACTIVITY_STATES = frozenset({"active", "pending", "requested", "unanswered", "denied"})
+
+
 def _read_line(reader: Any) -> bytes:
     line = reader.readline(MAX_LINE)
     if not line:
@@ -94,19 +101,27 @@ def request(socket_path: str, line: str, timeout: float = 5.0) -> dict:
     return response
 
 
-def fetch(
+def resolve_socket(
     config: Optional[Mapping[str, Any]] = None,
     socket_path: Optional[str] = None,
-) -> dict[str, str]:
-    """Returns the tenant's ``direct`` secrets (possibly empty)."""
-    path = (
+) -> str:
+    """Broker endpoint: explicit arg, config, environment, then the OS default."""
+    return str(
         socket_path
         or (config or {}).get("socket")
         or os.environ.get("HCL_BROKER_SOCKET")
         or DEFAULT_SOCKET
     )
+
+
+def fetch(
+    config: Optional[Mapping[str, Any]] = None,
+    socket_path: Optional[str] = None,
+) -> dict[str, str]:
+    """Returns the tenant's ``direct`` secrets (possibly empty)."""
+    path = resolve_socket(config, socket_path)
     try:
-        response = request(str(path), f"GET /secrets?v={IPC_VERSION}")
+        response = request(path, f"GET /secrets?v={IPC_VERSION}")
     except (BrokerUnavailable, ProtocolError) as err:
         LOGGER.warning("HCL broker is unavailable: %s", err)
         return {}
@@ -121,6 +136,28 @@ def fetch(
         LOGGER.warning("HCL broker returned a malformed secrets object")
         return {}
     return {str(key): str(value) for key, value in secrets.items()}
+
+
+def activity(
+    config: Optional[Mapping[str, Any]] = None,
+    socket_path: Optional[str] = None,
+    timeout: float = 2.0,
+) -> str:
+    """Reports a new chat message; returns the broker's activity state.
+
+    One of ``active``, ``pending``, ``requested``, ``unanswered`` or
+    ``denied``. The broker decides whether a fresh approval may be asked for.
+    This call never mints a token and never blocks on a human.
+    """
+    path = resolve_socket(config, socket_path)
+    response = request(path, f"POST /activity?v={IPC_VERSION}", timeout=timeout)
+    if "error" in response:
+        error = response["error"] if isinstance(response["error"], dict) else {}
+        raise BrokerRejected(str(error.get("code", "unknown")))
+    state = response.get("state")
+    if state not in ACTIVITY_STATES:
+        raise ProtocolError(f"broker returned an unknown activity state: {state!r}")
+    return str(state)
 
 
 def main(argv: Optional[list[str]] = None) -> int:

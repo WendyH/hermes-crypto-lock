@@ -1,10 +1,11 @@
 name: hcl
 label: Hermes Crypto Lock
 kind: standalone
-version: 1.1.0
+version: 1.2.0
 description: >
-  Bulk secret source that reads direct secrets once from the local
-  vault-client lease broker over the HCL IPC v1 named pipe/Unix socket.
+  Bulk secret source plus a chat-activity hook: reads direct secrets once from
+  the local vault-client lease broker and tells it when a new chat message
+  arrives, so an unanswered approval is never retried on a timer.
 requires_hermes: ">=0.22.7"
 requires_env: []
 optional_env:

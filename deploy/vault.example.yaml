@@ -19,6 +19,7 @@ broker:
   renew_before_seconds: 600   # 60..=3600; лог lease_expiring / авто-запрос renew
   auto_renew: false           # продление — всегда новое решение человека
   lease_check_seconds: 10     # 5..=60; опрос GET /api/v1/lease/status
+  rearm_on_activity: true     # новое сообщение в чате открывает один новый запрос
 
 log:
   level: "warn"

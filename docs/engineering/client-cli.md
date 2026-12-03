@@ -1,6 +1,6 @@
 # Client CLI
 
-`vault-client` has four modes. The default is a one-shot delivery: acquire an
+`vault-client` has six modes. The default is a one-shot delivery: acquire an
 approved lease, print the secrets once, exit.
 
 ## Modes
@@ -11,9 +11,16 @@ approved lease, print the secrets once, exit.
 | `--broker` | long-lived process, holds the lease in RAM, serves local IPC | no stdout; logs on stderr |
 | `--token --route <name>` | asks a running broker for one lease token | `{"access_token":"hcl_lease_...","expires_in":28800}` |
 | `--secrets` | asks a running broker for the `direct` secrets once | `{"KEY":"VALUE"}` |
+| `--activity` | reports a new message in the agent's chat | `{"state":"active"}` or `pending`/`requested`/`unanswered`/`denied` |
+| `--renew` | asks for a new approval and waits for the decision | `{"v":1,"ok":true,"lease_expires_at":"..."}` |
 
-`--token` and `--secrets` require a broker. They never contact the server
-directly and never print the long-lived provider key.
+`--token`, `--secrets`, `--activity` and `--renew` require a broker. They never
+contact the server directly and never print the long-lived provider key.
+
+`--activity` is for integrations that can see the chat: after a request went
+unanswered, the first such call opens exactly one new approval. It never mints
+a token. `--renew` is the manual override; it is also the only path that
+clears an explicit Deny or a Telegram revoke.
 
 ## stdout discipline
 
@@ -36,7 +43,7 @@ Do not wrap the output in shell text. If you need a single value, parse
 | 4 | Network | the server is unreachable |
 | 5 | Auth | the auth token was rejected |
 | 6 | Denied | the approver pressed Deny |
-| 7 | Timeout | no decision before the session deadline |
+| 7 | Timeout | no decision before the session deadline (silence counts as a denial) |
 | 8 | Crypto | decryption or pinning failed |
 | 9 | Session closed | the session was consumed, cancelled or lost |
 | 10 | Rate limited | the server asked the client to slow down |

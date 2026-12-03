@@ -35,10 +35,30 @@ secret value.
 
 A proxy lease has a fixed lifetime. Before it expires, the client may ask for a
 renewal; that is a **new** human decision, not an automatic extension. If you
-deny a renewal, the broker stops asking until a new session is started. Direct
-secrets have no proxy TTL: they stay in the consuming process until it exits or
-the provider key is rotated. Revoking stops new deliveries but cannot erase a
-copy already handed out.
+deny a renewal, the broker stops asking until a new session is started.
+
+## If nobody answers
+
+A request that gets no answer before its window closes is treated as a denial.
+The message changes to "⌛ Not confirmed in time — access was not granted", and
+the broker sends nothing else on its own: no retries, no new messages on a
+timer.
+
+Access can be requested again in exactly two ways:
+
+- a new message in the chat with the agent — the plugin reports it to the
+  broker, which opens one fresh approval request;
+- `vault-client --renew` on the host (or a broker restart), which asks
+  immediately and waits for the decision.
+
+While a request is already waiting in Telegram, further chat messages do not
+open a second one. Pressing **Deny** is stronger than silence: it stays in force
+until a manual renewal or a restart. Revoking an active lease in Telegram is
+also treated as an explicit decision and is not re-requested automatically.
+
+Direct secrets have no proxy TTL: they stay in the consuming process until it
+exits or the provider key is rotated. Revoking stops new deliveries but cannot
+erase a copy already handed out.
 
 ## If you did not request it
 

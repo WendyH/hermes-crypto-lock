@@ -4,6 +4,13 @@ The plugin is the directory `hcl/` (`plugin.yaml`, `__init__.py`, `broker.py`).
 It reads `direct` secrets from the local broker over IPC once at Hermes startup
 and returns them as a `dict[str, str]`.
 
+It also registers a `post_gateway_admission` hook. Every admitted chat message
+is reported to the broker with `POST /activity`; after an approval request went
+unanswered, that is what opens exactly one new request. While a request is
+waiting, or after an explicit Deny/revoke, the hook answers in the chat instead
+of letting the agent call the provider without a lease. IPC errors are
+fail-open: the turn proceeds exactly as before the hook existed.
+
 `secrets_hcl.py` is a **diagnostic CLI**, not the plugin. Do not copy it into
 `plugins/` and call it a plugin.
 
@@ -49,6 +56,8 @@ Requires `requires_hermes >= 0.22.7` (see `plugin.yaml`).
   Telegram approval).
 - The plugin does not write to `os.environ`, does not log values, and does not
   retain them after returning.
+- The activity hook only sends `POST /activity`; it never reads or prints a
+  secret and never waits for a human.
 
 ## Diagnostics
 

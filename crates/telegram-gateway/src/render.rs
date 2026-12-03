@@ -172,7 +172,7 @@ pub fn outcome_line(outcome: Outcome, username: Option<&str>, now: SystemTime) -
             format!("🛑 Доступ закрыт: {}.", approver_text(username, approver))
         }
         Outcome::LeaseExpired => "⌛ Время доступа вышло.".to_string(),
-        Outcome::Expired => "⌛ Запрос устарел.".to_string(),
+        Outcome::Expired => "⌛ Не подтверждено вовремя — доступ не выдан.".to_string(),
         Outcome::Cancelled => "Отменено программой.".to_string(),
         Outcome::Withdrawn(reason) => match reason {
             WithdrawReason::ShuttingDown => "Сервер перезапускается.".to_string(),
@@ -319,7 +319,10 @@ mod tests {
 
         for (outcome, expected) in [
             (Outcome::LeaseExpired, "⌛ Время доступа вышло."),
-            (Outcome::Expired, "⌛ Запрос устарел."),
+            (
+                Outcome::Expired,
+                "⌛ Не подтверждено вовремя — доступ не выдан.",
+            ),
             (Outcome::Cancelled, "Отменено программой."),
         ] {
             assert_eq!(outcome_line(outcome, None, now()).unwrap(), expected);

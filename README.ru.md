@@ -99,18 +99,18 @@ HCL этого и не обещает.
 
 ```bash
 # скачать установщики
-gh release download v1.1.0 -R WendyH/hermes-crypto-lock \
+gh release download v1.2.0 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p install-client.sh -p install-client.ps1 -p install-helpers.ps1
 
 # сервер (Linux, root)
-sudo bash install-server.sh --version 1.1.0
+sudo bash install-server.sh --version 1.2.0
 
 # клиент (Linux)
-sudo bash install-client.sh --version 1.1.0 --broker --user "$USER"
+sudo bash install-client.sh --version 1.2.0 --broker --user "$USER"
 ```
 
 Windows: скачайте `install-client.ps1` и `install-helpers.ps1` в одну папку и
-запустите `.\install-client.ps1 -Version 1.1.0` от администратора.
+запустите `.\install-client.ps1 -Version 1.2.0` от администратора.
 
 Установщик скачивает релиз, сверяет контрольную сумму SHA-256, записывает
 настройки и на Windows ставит плагин Hermes. Криптографическую подпись он
@@ -118,8 +118,8 @@ Windows: скачайте `install-client.ps1` и `install-helpers.ps1` в од�
 
 ## Статус
 
-- Версия `1.1.0`; сервер — Linux x86_64, клиенты — Linux и Windows x86_64.
-- 136 тестов в шести крейтах; `cargo audit` — блокирующая проверка CI.
+- Версия `1.2.0`; сервер — Linux x86_64, клиенты — Linux и Windows x86_64.
+- 142 теста в шести крейтах; `cargo audit` — блокирующая проверка CI.
 - Полный цикл с живым Telegram-ботом **проверен в рабочем стенде автора** (Hermes
   Agent работает на этом решении), но воспроизводимого лога и CI-теста в
   репозитории нет. Прогоните [приёмку](docs/internal/acceptance.md) на своём боте

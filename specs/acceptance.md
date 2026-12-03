@@ -106,6 +106,9 @@ tags: [acceptance, traceability, tests]
 | AC-48 | `renew` подменяет лиз без рестарта Hermes; конкурентные `key_cmd` получают один и тот же лиз | `renew_swaps_the_lease_without_restarting_clients`, `concurrent_key_cmds_share_one_lease` | покрыт |
 | AC-49 | Статус лиза не раскрывает секреты/тенанта, а использование лиза с чужого IP отвергается `403` | `an_active_lease_reports_its_expiry`, `a_lease_used_from_another_address_is_rejected` | покрыт |
 | AC-50 | Hermes secret-source плагин читает `direct`-секреты через тот же IPC | `the_hermes_plugin_reads_direct_secrets_over_the_same_ipc` | покрыт |
+| AC-51 | Неответ за окно одобрения считается отказом: новый запрос по таймеру не отправляется | `an_unanswered_request_never_retries_on_its_own` | покрыт |
+| AC-52 | После истечения лиз открывает ровно одну новую сессию по `POST /activity`; пока она ждёт ответа, повторные сигналы вторую не создают | `an_expired_lease_asks_again_only_after_a_new_chat_message`, `activity_while_an_approval_is_pending_does_not_open_a_second_session` | покрыт |
+| AC-53 | Отзыв до `expires_at` — «липкий» отказ; снимается только ручным `renew` | `an_early_revoke_is_sticky_even_on_chat_activity` | покрыт |
 
 ## Нефункциональные
 

@@ -375,6 +375,11 @@ pub struct BrokerConfig {
     /// How often the broker asks the server whether the lease is still alive.
     #[serde(default = "default_lease_check")]
     pub lease_check_seconds: u64,
+    /// Allow a new message in the agent's chat to start one new approval after
+    /// a request went unanswered. An unanswered request never retries on its
+    /// own; with this off only a manual renewal or a restart asks again.
+    #[serde(default = "default_true")]
+    pub rearm_on_activity: bool,
 }
 
 impl fmt::Debug for BrokerConfig {
@@ -384,6 +389,7 @@ impl fmt::Debug for BrokerConfig {
             .field("renew_before_seconds", &self.renew_before_seconds)
             .field("auto_renew", &self.auto_renew)
             .field("lease_check_seconds", &self.lease_check_seconds)
+            .field("rearm_on_activity", &self.rearm_on_activity)
             .finish()
     }
 }
@@ -971,6 +977,7 @@ broker:
         let broker = config.broker.as_ref().unwrap();
         assert_eq!(broker.renew_before_seconds, 600);
         assert!(broker.auto_renew);
+        assert!(broker.rearm_on_activity);
 
         let bad = yaml
             .replace("renew_before_seconds: 600", "renew_before_seconds: 10")
@@ -1007,6 +1014,7 @@ broker:
         let broker = config.broker.as_ref().unwrap();
         assert_eq!(broker.renew_before_seconds, 600);
         assert!(!broker.auto_renew, "renewal must stay a human decision");
+        assert!(broker.rearm_on_activity);
         assert_eq!(broker.lease_check_seconds, 10);
     }
 

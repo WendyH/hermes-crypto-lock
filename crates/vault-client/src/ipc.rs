@@ -23,6 +23,8 @@ pub const MAX_LINE: usize = 64 * 1024;
 pub const ERROR_LEASE_EXPIRED: &str = "lease_expired_or_revoked";
 pub const ERROR_ROUTE_NOT_ALLOWED: &str = "route_not_allowed";
 pub const ERROR_VERSION_MISMATCH: &str = "ipc_version_mismatch";
+pub const ERROR_DENIED: &str = "denied";
+pub const ERROR_UNANSWERED: &str = "unanswered";
 pub const ERROR_INTERNAL: &str = "internal";
 
 // ---------------------------------------------------------------------------
@@ -31,10 +33,15 @@ pub const ERROR_INTERNAL: &str = "internal";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request {
-    Token { route: String },
+    Token {
+        route: String,
+    },
     Secrets,
     Health,
     Renew,
+    /// A new message in the agent's chat. The broker may use it to start one
+    /// new approval after an unanswered request; it never mints a token.
+    Activity,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -83,6 +90,7 @@ impl Request {
             ("GET", "/secrets") if params.is_empty() => Ok(Self::Secrets),
             ("GET", "/health") if params.is_empty() => Ok(Self::Health),
             ("POST", "/renew") if params.is_empty() => Ok(Self::Renew),
+            ("POST", "/activity") if params.is_empty() => Ok(Self::Activity),
             _ => Err(ProtocolError::Malformed),
         }
     }
@@ -95,6 +103,7 @@ impl Request {
             Self::Secrets => format!("GET /secrets?v={IPC_VERSION}"),
             Self::Health => format!("GET /health?v={IPC_VERSION}"),
             Self::Renew => format!("POST /renew?v={IPC_VERSION}"),
+            Self::Activity => format!("POST /activity?v={IPC_VERSION}"),
         }
     }
 }
@@ -129,10 +138,33 @@ pub struct SecretsResponse {
 pub struct HealthResponse {
     pub v: u8,
     pub ok: bool,
+    /// `active`, `pending`, `unanswered`, `denied` or `expired`.
+    pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lease_expires_at: Option<String>,
     pub routes: Vec<String>,
     pub revoked: bool,
+}
+
+/// Answer to `POST /activity`. The plugin turns `requested`/`pending`/`denied`
+/// into a short chat reply instead of letting the agent call the provider
+/// without a lease.
+#[derive(Serialize)]
+pub struct ActivityResponse {
+    pub v: u8,
+    pub ok: bool,
+    /// `active`, `pending`, `requested` or `denied`.
+    pub state: &'static str,
+}
+
+impl ActivityResponse {
+    pub fn new(state: &'static str) -> Self {
+        Self {
+            v: IPC_VERSION,
+            ok: state == "active" || state == "requested" || state == "pending",
+            state,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -452,6 +484,10 @@ mod tests {
         );
         assert_eq!(Request::parse("GET /health?v=1").unwrap(), Request::Health);
         assert_eq!(Request::parse("POST /renew?v=1").unwrap(), Request::Renew);
+        assert_eq!(
+            Request::parse("POST /activity?v=1").unwrap(),
+            Request::Activity
+        );
     }
 
     #[test]
@@ -496,6 +532,7 @@ mod tests {
             Request::Secrets,
             Request::Health,
             Request::Renew,
+            Request::Activity,
         ] {
             assert_eq!(Request::parse(&request.to_line()).unwrap(), request);
         }

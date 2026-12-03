@@ -272,6 +272,7 @@ broker:
   renew_before_seconds: 600
   auto_renew: false
   lease_check_seconds: 10
+  rearm_on_activity: true
 
 log:
   level: "warn"
@@ -307,6 +308,8 @@ pub struct BrokerConfig {
     pub auto_renew: bool,
     #[serde(default = "default_lease_check")]    // 10, диапазон 5..=60
     pub lease_check_seconds: u64,
+    #[serde(default = "default_true")]           // новое сообщение в чате может открыть запрос
+    pub rearm_on_activity: bool,
 }
 
 #[derive(serde::Deserialize)]

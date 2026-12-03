@@ -35,7 +35,7 @@ Linux; бинарник Windows статический — OpenSSL и Visual C++
 Репозиторий публичный, токен не нужен. Скачайте установщик через `gh`:
 
 ```bash
-gh release download v1.1.0 -R WendyH/hermes-crypto-lock \
+gh release download v1.2.0 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p install-client.sh -p install-client.ps1 \
   -p install-helpers.ps1 -p SHA256SUMS
 ```
@@ -49,11 +49,11 @@ gh release download v1.1.0 -R WendyH/hermes-crypto-lock \
 ### Быстрая установка
 
 ```bash
-gh release download v1.1.0 -R WendyH/hermes-crypto-lock \
+gh release download v1.2.0 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 
-sudo bash install-server.sh --version 1.1.0
+sudo bash install-server.sh --version 1.2.0
 ```
 
 Скрипт идемпотентен:
@@ -75,7 +75,7 @@ sudo bash install-server.sh --version 1.1.0
 
 ```bash
 cargo build --release -p vault-server -p vault-client
-sudo bash deploy/install-server.sh --binary-dir target/release --version 1.1.0
+sudo bash deploy/install-server.sh --binary-dir target/release --version 1.2.0
 ```
 
 ### Настройка
@@ -223,8 +223,8 @@ curl -s https://vault.example.com:8443/api/v1/health
 ### Обновление
 
 ```bash
-gh release download v1.1.0 -R WendyH/hermes-crypto-lock -p install-server.sh
-sudo bash install-server.sh --version 1.1.0
+gh release download v1.2.0 -R WendyH/hermes-crypto-lock -p install-server.sh
+sudo bash install-server.sh --version 1.2.0
 sudo systemctl restart hcl-server
 ```
 
@@ -247,8 +247,8 @@ sudo userdel hermes-crypto-lock 2>/dev/null || true
 ## Клиент Linux
 
 ```bash
-gh release download v1.1.0 -R WendyH/hermes-crypto-lock -p install-client.sh
-sudo bash install-client.sh --version 1.1.0
+gh release download v1.2.0 -R WendyH/hermes-crypto-lock -p install-client.sh
+sudo bash install-client.sh --version 1.2.0
 ```
 
 При первом запуске установщик сам спросит `server_url`, `client_id`, токен
@@ -282,7 +282,7 @@ Broker должен работать под **той же учётной зап�
 Unix-сокет создаётся с правами `0600`.
 
 ```bash
-sudo bash install-client.sh --version 1.1.0 --broker --user hermes
+sudo bash install-client.sh --version 1.2.0 --broker --user hermes
 sudo systemctl start hcl-broker
 journalctl -u hcl-broker -f
 ```
@@ -299,8 +299,8 @@ vault-client --secrets --config /etc/hermes-crypto-lock/vault.yaml
 Запустите PowerShell **от администратора**:
 
 ```powershell
-gh release download v1.1.0 -R WendyH/hermes-crypto-lock -p install-client.ps1 -p install-helpers.ps1
-.\install-client.ps1 -Version 1.1.0
+gh release download v1.2.0 -R WendyH/hermes-crypto-lock -p install-client.ps1 -p install-helpers.ps1
+.\install-client.ps1 -Version 1.2.0
 ```
 
 Если `gh` нет — скачайте `install-client.ps1` и `install-helpers.ps1` из
@@ -336,7 +336,7 @@ Releases в браузере и положите в одну папку.
 Офлайн-установка:
 
 ```powershell
-.\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.1.0-x86_64-pc-windows-msvc.zip
+.\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.2.0-x86_64-pc-windows-msvc.zip
 ```
 
 Для установки в пользовательский каталог без прав администратора:
