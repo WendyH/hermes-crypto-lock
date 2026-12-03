@@ -35,10 +35,11 @@
   заявку, отправляет в Telegram обычное одобрение и после Approve пишет конфиг;
   токен выдаётся ровно один раз (`GET /v2/enroll/{id}`). Клиент предварительно
   резервируется через `client add --pending`.
-- **Установка клиента одной командой (Windows).** `deploy/install-hcl.ps1`
-  распаковывает `hcl.exe` в `%LOCALAPPDATA%\HCL\bin`, добавляет в user `PATH`,
-  выполняет `join` или `login`, ставит per-user задачу `HCL-Broker` и запускает
-  `hcl doctor`; администратор не нужен.
+- **Установка клиента одной командой (Windows и Linux).** `deploy/install-hcl.ps1`
+  и `deploy/install-hcl-client.sh` распаковывают `hcl` в per-user каталог,
+  добавляют в `PATH`, выполняют `join` или `login`, ставят брокер
+  (`HCL-Broker` / systemd user unit) и запускают `hcl doctor`; администратор
+  (Windows) или root (Linux) не нужен.
 - **Брокер**: `hcl broker` + `--install/--uninstall` (schtasks / systemd user unit).
 - Интеграционные тесты `crates/hcl/tests/cli.rs`.
 

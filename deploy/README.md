@@ -15,6 +15,7 @@ This folder is a self-contained build. Full documentation:
 | `deploy/install-client.sh` | Linux client installer |
 | `deploy/install-client.ps1` | Windows client installer (needs `install-helpers.ps1`) |
 | `deploy/install-hcl.ps1` | Windows client one-liner for 2.0 (`hcl` + per-user broker) |
+| `deploy/install-hcl-client.sh` | Linux client one-liner for 2.0 (`hcl` + systemd user unit) |
 | `deploy/systemd/` | systemd units; `.in` files are filled by the installer |
 | `deploy/windows/` | scheduled-task registration for the broker |
 | `deploy/server.example.yaml` | server config reference |
@@ -50,6 +51,20 @@ irm https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/inst
 It installs `hcl.exe` under `%LOCALAPPDATA%\HCL\bin`, joins or logs in, installs
 the per-user `HCL-Broker` task and runs `hcl doctor`. Pass `-NoBroker` to skip
 the task, `-SkipJoin` to only install the binary, `-Force` to replace a config.
+
+2.0 alpha client (Linux, per-user, no root):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install-hcl-client.sh \
+  | bash -s -- --join "hcl://enroll/..."
+# or device login:
+./install-hcl-client.sh --server https://203.0.113.10:9443 --pin ... \
+  --client-id pc-01 --ca cert.pem
+```
+
+It installs `~/.local/bin/hcl`, joins or logs in, installs the systemd user
+unit and runs `hcl doctor`. Same `--no-broker`, `--skip-join`, `--force`,
+`--no-path` switches.
 
 1.2 server (Linux, root):
 

@@ -132,6 +132,13 @@ It unpacks `hcl.exe` under `%LOCALAPPDATA%\HCL\bin`, adds it to the user `PATH`,
 joins/logs in, installs the per-user `HCL-Broker` task and runs `hcl doctor`.
 `specs/v2-status.md` lists what the alpha does and what is still missing.
 
+On Linux the client installer is also per-user:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install-hcl-client.sh \
+  | bash -s -- --join "hcl://enroll/…"
+```
+
 ### 1.2 installers
 
 ```bash

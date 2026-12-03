@@ -64,6 +64,7 @@ tags: [v2, status]
 ## Следующий этап
 
 1. Добавить `POST /v2/leases` и `/v2/secrets`, оставив v1 только для прокси.
-2. Linux-клиентский установщик (`install-client.sh` под systemd user unit).
+2. Проверить Linux-клиентский установщик на живом хосте (локально — `bash -n`,
+   установка из `--binary-dir` и `--help`).
 3. Per-IP лимит и 6-символьный код для login; профиль создавать при одобрении.
 4. ACME (`mode=acme`) и `hcl server tls renew` без рестарта (graceful reload).
