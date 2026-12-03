@@ -125,6 +125,7 @@ broker:
   renew_before_seconds: 600
   auto_renew: false
   lease_check_seconds: 10
+  rearm_on_activity: true
 ```
 
 Запустите broker как службу/задачу планировщика **под той же учётной записью, что и Hermes Agent**:
@@ -137,8 +138,11 @@ Hermes работает не от неё.
 vault-client --broker --config C:/ProgramData/hermes/vault.yaml
 ```
 
-Старт блокируется до одобрения в Telegram; после него в лог уходит `broker is listening`
-(нужен `RUST_LOG=info` — по умолчанию в stderr пишутся только WARN), а `--token` отвечает из RAM. Второй экземпляр на том же сокете падает до запроса одобрения.
+Старт ждёт одобрения в Telegram не дольше окна сессии (серверный `session_ttl_seconds`). Если
+никто не ответил, broker **не завершается**: он поднимает IPC без лиза и ждёт нового сообщения в
+чате или `vault-client --renew`. После одобрения в лог уходит `broker is listening with an approved
+lease` (нужен `RUST_LOG=info` — по умолчанию в stderr пишутся только WARN), а `--token` отвечает из
+RAM. Второй экземпляр на том же сокете падает до запроса одобрения.
 
 Готовые примеры запуска:
 
@@ -211,5 +215,5 @@ providers:
 | `vault_busy` | параллельная запись vault | повторить после завершения CLI |
 | пин-фейл | сертификат заменён, пин старый | пересчитать пин, обновить конфиг |
 | `--token` → код `4` | broker не запущен или сокет не совпадает | запустить `vault-client --broker`, проверить `broker.socket` |
-| `--token` → код `5` | лиз отозван в Telegram или истёк | сделать `renew` (перезапуск broker'а или `auto_renew`) |
+| `--token` → код `5` | лиз отозван в Telegram или истёк | новое сообщение в чате или `vault-client --renew`; отзыв снимается только `--renew`/перезапуском |
 | `ipc_version_mismatch` | плагин и broker разных версий | обновить их вместе |

@@ -67,6 +67,7 @@ broker:
   renew_before_seconds: 600
   auto_renew: false
   lease_check_seconds: 10
+  rearm_on_activity: true
 log:
   level: warn
   file: null

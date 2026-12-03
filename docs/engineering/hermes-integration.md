@@ -1,7 +1,10 @@
 # Hermes integration
 
 Hermes can load HCL as a secret-source plugin. The plugin reads `direct` secrets
-from the local broker over IPC and returns them to Hermes in memory.
+from the local broker over IPC and returns them to Hermes in memory. It also
+registers a `post_gateway_admission` hook that reports every admitted chat
+message to the broker (IPC `POST /activity`), so an unanswered approval is
+re-requested only when the user actually writes to the agent.
 
 Normative detail: [`specs/hermes-integration.md`](../../specs/hermes-integration.md).
 

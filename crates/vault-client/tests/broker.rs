@@ -25,6 +25,7 @@ fn policy() -> BrokerPolicy {
         renew_before: Duration::from_secs(600),
         auto_renew: false,
         lease_check: Duration::from_secs(10),
+        rearm_on_activity: true,
     }
 }
 
@@ -74,6 +75,54 @@ impl SessionSource for StubSource {
     }
 }
 
+/// First payload, then records the exact number of approval attempts without
+/// answering any of them.
+struct CountingSource {
+    calls: Arc<AtomicU64>,
+    first: Mutex<Option<ClientOutput>>,
+    answer: ClientError,
+}
+
+#[async_trait]
+impl SessionSource for CountingSource {
+    async fn acquire(&self) -> Result<ClientOutput, ClientError> {
+        let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
+        if attempt == 0 {
+            if let Some(first) = self.first.lock().unwrap().take() {
+                return Ok(first);
+            }
+        }
+        Err(match &self.answer {
+            ClientError::Denied => ClientError::Denied,
+            ClientError::Unanswered => ClientError::Unanswered,
+            other => ClientError::Internal(other.to_string()),
+        })
+    }
+}
+
+/// First payload, then a second approval that blocks until the test releases
+/// it, so the pending phase can be observed.
+struct BlockingSource {
+    first: Mutex<Option<ClientOutput>>,
+    second: Mutex<Option<ClientOutput>>,
+    gate: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl SessionSource for BlockingSource {
+    async fn acquire(&self) -> Result<ClientOutput, ClientError> {
+        if let Some(first) = self.first.lock().unwrap().take() {
+            return Ok(first);
+        }
+        self.gate.notified().await;
+        self.second
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| ClientError::Internal("second payload was already used".into()))
+    }
+}
+
 struct Harness {
     _dir: TempDir,
     state: Arc<BrokerState>,
@@ -90,13 +139,13 @@ impl Drop for Harness {
 }
 
 async fn harness(outputs: Vec<ClientOutput>) -> Harness {
+    harness_with(Box::new(StubSource::new(outputs))).await
+}
+
+async fn harness_with(source: Box<dyn SessionSource>) -> Harness {
     let dir = TempDir::new().unwrap();
     let socket = socket_path(&dir);
-    let state = Arc::new(BrokerState::new(
-        Box::new(StubSource::new(outputs)),
-        None,
-        policy(),
-    ));
+    let state = Arc::new(BrokerState::new(source, None, policy()));
     state.start().await.unwrap();
     let mut listener = ipc::Listener::bind(&socket).await.unwrap();
     let (shutdown, receiver) = watch::channel(false);
@@ -216,23 +265,90 @@ async fn a_revoked_lease_stops_issuing_tokens() {
     )])
     .await;
 
-    harness.state.mark_revoked();
+    harness.state.mark_unavailable("revoked in the test").await;
     let token = request(&harness, "GET /token?route=openai&v=1").await;
     assert_eq!(token["error"]["code"], "lease_expired_or_revoked");
     let health = request(&harness, "GET /health?v=1").await;
     assert_eq!(health["revoked"], true);
     assert_eq!(health["ok"], false);
+    assert_eq!(health["state"], "denied");
 }
 
 #[tokio::test]
-async fn revocation_automatically_requests_a_new_approval() {
+async fn an_unanswered_startup_keeps_the_broker_alive() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let harness = harness_with(Box::new(CountingSource {
+        calls: calls.clone(),
+        first: Mutex::new(None),
+        answer: ClientError::Unanswered,
+    }))
+    .await;
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "startup asked exactly once"
+    );
+    let health = request(&harness, "GET /health?v=1").await;
+    assert_eq!(health["ok"], false);
+    assert_eq!(health["state"], "unanswered");
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "startup must not retry");
+}
+
+#[tokio::test]
+async fn an_early_revoke_is_sticky_even_on_chat_activity() {
     let harness = harness(vec![
         payload("hcl_lease_first", "old", ChronoDuration::minutes(10)),
         payload("hcl_lease_second", "new", ChronoDuration::minutes(60)),
     ])
     .await;
 
-    harness.state.mark_revoked();
+    // Revoked while the lease timestamp is still in the future: this is a human
+    // decision, not an unanswered request.
+    harness.state.mark_unavailable("revoked in the test").await;
+    assert_eq!(
+        request(&harness, "POST /activity?v=1").await["state"],
+        "denied"
+    );
+    assert_eq!(
+        request(&harness, "GET /token?route=openai&v=1").await["error"]["code"],
+        "lease_expired_or_revoked"
+    );
+
+    // A manual renewal is the only way out.
+    let renewed = request(&harness, "POST /renew?v=1").await;
+    assert_eq!(renewed["ok"], true);
+    assert_eq!(
+        request(&harness, "GET /token?route=openai&v=1").await["access_token"],
+        "hcl_lease_second"
+    );
+}
+
+#[tokio::test]
+async fn an_expired_lease_asks_again_only_after_a_new_chat_message() {
+    let harness = harness(vec![
+        payload("hcl_lease_first", "old", ChronoDuration::seconds(-1)),
+        payload("hcl_lease_second", "new", ChronoDuration::minutes(60)),
+    ])
+    .await;
+
+    // The lease is already past its timestamp: the first token request records
+    // an unanswered approval but must not call Telegram on its own.
+    assert_eq!(
+        request(&harness, "GET /token?route=openai&v=1").await["error"]["code"],
+        "lease_expired_or_revoked"
+    );
+    assert_eq!(
+        request(&harness, "GET /health?v=1").await["state"],
+        "unanswered"
+    );
+
+    assert_eq!(
+        request(&harness, "POST /activity?v=1").await["state"],
+        "requested"
+    );
 
     let mut healthy = false;
     for _ in 0..50 {
@@ -243,10 +359,101 @@ async fn revocation_automatically_requests_a_new_approval() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(
-        healthy,
-        "revocation must trigger a new approval request without manual renew"
+    assert!(healthy, "chat activity must start exactly one approval");
+    assert_eq!(
+        request(&harness, "GET /token?route=openai&v=1").await["access_token"],
+        "hcl_lease_second"
     );
+}
+
+#[tokio::test]
+async fn an_unanswered_request_never_retries_on_its_own() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let harness = harness_with(Box::new(CountingSource {
+        calls: calls.clone(),
+        first: Mutex::new(Some(payload(
+            "hcl_lease_first",
+            "old",
+            ChronoDuration::seconds(-1),
+        ))),
+        answer: ClientError::Unanswered,
+    }))
+    .await;
+
+    assert_eq!(
+        request(&harness, "GET /token?route=openai&v=1").await["error"]["code"],
+        "lease_expired_or_revoked"
+    );
+    assert_eq!(
+        request(&harness, "POST /activity?v=1").await["state"],
+        "requested"
+    );
+
+    // One approval attempt, then silence: the old behaviour retried every
+    // minute. Nothing may schedule another attempt.
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if calls.load(Ordering::SeqCst) >= 2 {
+            break;
+        }
+    }
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "no background retry");
+    }
+    let health = request(&harness, "GET /health?v=1").await;
+    assert_eq!(health["ok"], false);
+    assert_eq!(health["state"], "unanswered");
+
+    // A genuinely new message is a new decision and may ask once more.
+    assert_eq!(
+        request(&harness, "POST /activity?v=1").await["state"],
+        "requested"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn activity_while_an_approval_is_pending_does_not_open_a_second_session() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let harness = harness_with(Box::new(BlockingSource {
+        first: Mutex::new(Some(payload(
+            "hcl_lease_first",
+            "old",
+            ChronoDuration::seconds(-1),
+        ))),
+        second: Mutex::new(Some(payload(
+            "hcl_lease_second",
+            "new",
+            ChronoDuration::minutes(60),
+        ))),
+        gate: gate.clone(),
+    }))
+    .await;
+    assert_eq!(
+        request(&harness, "GET /token?route=openai&v=1").await["error"]["code"],
+        "lease_expired_or_revoked"
+    );
+    assert_eq!(
+        request(&harness, "POST /activity?v=1").await["state"],
+        "requested"
+    );
+    assert_eq!(
+        request(&harness, "POST /activity?v=1").await["state"],
+        "pending"
+    );
+
+    gate.notify_one();
+    let mut healthy = false;
+    for _ in 0..50 {
+        if request(&harness, "GET /health?v=1").await["ok"] == true {
+            healthy = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(healthy);
     assert_eq!(
         request(&harness, "GET /token?route=openai&v=1").await["access_token"],
         "hcl_lease_second"
@@ -377,6 +584,50 @@ fn run_client(args: &[&str]) -> std::process::Output {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_activity_mode_prints_only_the_broker_state() {
+    let harness = harness(vec![payload(
+        "hcl_lease_test",
+        "s3cret",
+        ChronoDuration::minutes(10),
+    )])
+    .await;
+    let dir = TempDir::new().unwrap();
+    let config = client_config(dir.path(), &harness.socket);
+
+    let output = run_client(&["--config", config.to_str().unwrap(), "--activity"]);
+    assert_eq!(output.status.code(), Some(0), "{:?}", output);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let parsed: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
+    assert_eq!(parsed["state"], "active");
+    assert!(!text.contains("hcl_lease_test"));
+    assert!(!text.contains("s3cret"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_renew_mode_asks_once_and_reports_silence_as_timeout() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let harness = harness_with(Box::new(CountingSource {
+        calls: calls.clone(),
+        first: Mutex::new(None),
+        answer: ClientError::Unanswered,
+    }))
+    .await;
+    let dir = TempDir::new().unwrap();
+    let config = client_config(dir.path(), &harness.socket);
+
+    let output = run_client(&["--config", config.to_str().unwrap(), "--renew"]);
+    assert_eq!(output.status.code(), Some(7), "{:?}", output);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "startup and one manual renew"
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("hcl_lease_"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_token_mode_prints_only_the_key_cmd_object() {
     let harness = harness(vec![payload(
         "hcl_lease_test",
@@ -412,7 +663,7 @@ async fn the_token_mode_exits_five_when_the_lease_is_gone() {
         ChronoDuration::minutes(10),
     )])
     .await;
-    harness.state.mark_revoked();
+    harness.state.mark_unavailable("revoked in the test").await;
     let dir = TempDir::new().unwrap();
     let config = client_config(dir.path(), &harness.socket);
 
@@ -590,7 +841,7 @@ async fn a_revoked_broker_stops_handing_out_direct_secrets() {
         ChronoDuration::minutes(10),
     )])
     .await;
-    harness.state.mark_revoked();
+    harness.state.mark_unavailable("revoked in the test").await;
 
     let response = request(&harness, "GET /secrets?v=1").await;
     assert_eq!(response["error"]["code"], "lease_expired_or_revoked");

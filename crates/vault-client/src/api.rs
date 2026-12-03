@@ -36,6 +36,8 @@ pub enum ClientError {
     Auth(String),
     #[error("approver denied the request")]
     Denied,
+    #[error("nobody answered before the approval window closed")]
+    Unanswered,
     #[error("timed out: {0}")]
     Timeout(String),
     #[error("cryptographic failure: {0}")]
@@ -62,6 +64,7 @@ impl ClientError {
             Self::Network(_) => ExitCode::Network,
             Self::Auth(_) => ExitCode::Auth,
             Self::Denied => ExitCode::Denied,
+            Self::Unanswered => ExitCode::Timeout,
             Self::Timeout(_) | Self::Interrupted => ExitCode::Timeout,
             Self::Crypto(_) => ExitCode::Crypto,
             Self::SessionClosed(_) => ExitCode::SessionClosed,

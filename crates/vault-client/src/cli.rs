@@ -16,6 +16,10 @@ pub enum Mode {
     Token { route: String },
     /// One-off read of `direct` secrets.
     Secrets,
+    /// Tell the broker that a new message appeared in the agent's chat.
+    Activity,
+    /// Ask for a new approval without restarting the broker.
+    Renew,
 }
 
 #[derive(Debug, Parser)]
@@ -32,17 +36,23 @@ pub struct Cli {
     #[arg(long)]
     pub json_logs: bool,
     /// Long-lived broker: hold the lease in RAM and serve the local IPC endpoint.
-    #[arg(long, conflicts_with_all = ["token", "secrets"])]
+    #[arg(long, conflicts_with_all = ["token", "secrets", "activity", "renew"])]
     pub broker: bool,
     /// Print only the lease token for one route (Hermes `key_cmd` contract).
-    #[arg(long, conflicts_with = "secrets", requires = "route")]
+    #[arg(long, conflicts_with_all = ["secrets", "activity", "renew"], requires = "route")]
     pub token: bool,
     /// Route name used with `--token`.
     #[arg(long, value_name = "NAME", requires = "token")]
     pub route: Option<String>,
     /// Print the `direct` secrets once as `{"KEY":"VALUE"}`.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["activity", "renew"])]
     pub secrets: bool,
+    /// Report chat activity to the broker; it may ask for one new approval.
+    #[arg(long)]
+    pub activity: bool,
+    /// Ask the broker for a new approval now, without restarting it.
+    #[arg(long)]
+    pub renew: bool,
 }
 
 impl Cli {
@@ -55,6 +65,28 @@ impl Cli {
     }
 
     pub fn mode(&self) -> Result<Mode, String> {
+        let selected = [
+            self.broker,
+            self.token,
+            self.secrets,
+            self.activity,
+            self.renew,
+        ]
+        .iter()
+        .filter(|chosen| **chosen)
+        .count();
+        if selected > 1 {
+            return Err(
+                "--broker, --token, --secrets, --activity and --renew are mutually exclusive"
+                    .to_string(),
+            );
+        }
+        if self.activity {
+            return Ok(Mode::Activity);
+        }
+        if self.renew {
+            return Ok(Mode::Renew);
+        }
         match (self.broker, self.token, self.secrets) {
             (false, false, false) => Ok(Mode::Delivery),
             (true, false, false) => Ok(Mode::Broker),

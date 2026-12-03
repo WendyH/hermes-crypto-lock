@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use hcl_config::{BrokerConfig, ClientConfig};
 use tokio::sync::watch;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use zeroize::Zeroize;
 
 use vault_client::api::{ApiClient, ClientError};
-use vault_client::broker::{BrokerPolicy, BrokerState, LiveSessionSource};
+use vault_client::broker::{BrokerPolicy, BrokerState, LiveSessionSource, StartOutcome};
 use vault_client::cli::{Cli, ExitCode, Mode};
 use vault_client::{config, ipc, logging, output, proc, session, tls};
 
@@ -56,6 +56,8 @@ async fn run(config: &ClientConfig, mode: Mode) -> Result<(), ClientError> {
         Mode::Broker => run_broker(config).await,
         Mode::Token { route } => print_token(config, &route).await,
         Mode::Secrets => print_secrets(config).await,
+        Mode::Activity => report_activity(config).await,
+        Mode::Renew => renew_now(config).await,
     }
 }
 
@@ -97,11 +99,16 @@ async fn run_broker(config: &ClientConfig) -> Result<(), ClientError> {
         Some(api),
         BrokerPolicy::from(broker),
     ));
-    state.start().await?;
-    info!(
-        socket = %broker.socket.display(),
-        "broker is listening; approve the request in Telegram"
-    );
+    match state.start().await? {
+        StartOutcome::Approved => info!(
+            socket = %broker.socket.display(),
+            "broker is listening with an approved lease"
+        ),
+        StartOutcome::NotApproved => warn!(
+            socket = %broker.socket.display(),
+            "broker is listening without a lease; a new chat message or `--renew` will ask again"
+        ),
+    }
     state.serve(&mut listener, shutdown).await
 }
 
@@ -151,6 +158,29 @@ async fn print_secrets(config: &ClientConfig) -> Result<(), ClientError> {
     result
 }
 
+/// Reports a new chat message to the broker. Prints the broker's decision so a
+/// human can see why the agent is (or is not) allowed to continue.
+async fn report_activity(config: &ClientConfig) -> Result<(), ClientError> {
+    let broker = broker_config(config)?;
+    let response: serde_json::Value = call_broker(
+        &broker.socket,
+        &ipc::Request::Activity,
+        Duration::from_secs(5),
+    )
+    .await?;
+    output::emit_serialized(&response)
+}
+
+/// Manual renewal: asks the broker for a fresh approval and waits for it, so a
+/// script or an operator can recover without restarting the broker.
+async fn renew_now(config: &ClientConfig) -> Result<(), ClientError> {
+    let broker = broker_config(config)?;
+    let wait = Duration::from_millis(config.timeout_ms.saturating_add(30_000));
+    let response: serde_json::Value =
+        call_broker(&broker.socket, &ipc::Request::Renew, wait).await?;
+    output::emit_serialized(&response)
+}
+
 async fn call_broker<T: serde::de::DeserializeOwned>(
     socket: &Path,
     request: &ipc::Request,
@@ -193,6 +223,8 @@ struct IpcHeader {
 fn broker_error(error: ipc::ErrorResponse) -> ClientError {
     match error.error.code.as_str() {
         ipc::ERROR_LEASE_EXPIRED => ClientError::LeaseUnavailable,
+        ipc::ERROR_DENIED => ClientError::Denied,
+        ipc::ERROR_UNANSWERED => ClientError::Unanswered,
         ipc::ERROR_ROUTE_NOT_ALLOWED => ClientError::Config(error.error.message),
         ipc::ERROR_VERSION_MISMATCH => ClientError::Ipc(error.error.message),
         _ => ClientError::Internal(error.error.message),

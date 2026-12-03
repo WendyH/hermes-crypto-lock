@@ -6,9 +6,9 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -16,22 +16,37 @@ use hcl_config::{BrokerConfig, ClientConfig};
 use hcl_core::ids::ClientId;
 use hcl_core::payload::{ClientOutput, ProxyLease};
 use hcl_core::wire::LeaseStatusResponse;
-use tokio::sync::{watch, Mutex, Notify, RwLock};
+use tokio::sync::{watch, Mutex, RwLock};
 use tracing::{debug, info, warn};
 use zeroize::Zeroize;
 
 use crate::api::{ApiClient, ClientError};
-use crate::ipc::{self, HealthResponse, RenewResponse, SecretsResponse, TokenResponse};
+use crate::ipc::{
+    self, ActivityResponse, HealthResponse, RenewResponse, SecretsResponse, TokenResponse,
+};
 use crate::session;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-const RENEW_RETRY: Duration = Duration::from_secs(60);
+
+/// Broker phases. The phase is the single authority on whether a new approval
+/// may be started; the lease lock only carries the payload.
+const PHASE_ACTIVE: u8 = 0;
+const PHASE_PENDING: u8 = 1;
+/// The approval window closed without a decision. Cleared by a new chat message
+/// (`POST /activity`) or a manual renewal.
+const PHASE_UNANSWERED: u8 = 2;
+/// A human pressed Deny, or the lease was revoked before its expiry. Sticky
+/// until a manual renewal or a restart.
+const PHASE_DENIED: u8 = 3;
 
 #[derive(Clone, Copy, Debug)]
 pub struct BrokerPolicy {
     pub renew_before: Duration,
     pub auto_renew: bool,
     pub lease_check: Duration,
+    /// Allow a new chat message to start one new approval after an unanswered
+    /// request. Off: only a manual renewal or a restart asks again.
+    pub rearm_on_activity: bool,
 }
 
 impl From<&BrokerConfig> for BrokerPolicy {
@@ -40,8 +55,29 @@ impl From<&BrokerConfig> for BrokerPolicy {
             renew_before: Duration::from_secs(config.renew_before_seconds),
             auto_renew: config.auto_renew,
             lease_check: Duration::from_secs(config.lease_check_seconds),
+            rearm_on_activity: config.rearm_on_activity,
         }
     }
+}
+
+/// What started an approval cycle. Only a manual renewal may override an
+/// explicit denial; chat activity never does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trigger {
+    Startup,
+    Manual,
+    Activity,
+    Auto,
+}
+
+/// Outcome of a phase CAS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Begin {
+    Started,
+    /// Another approval cycle already holds the phase.
+    Busy,
+    /// The trigger is not allowed in the current phase.
+    Suppressed,
 }
 
 /// One approval cycle. Tests substitute a scripted source; production uses
@@ -110,13 +146,17 @@ pub struct BrokerState {
     lease: RwLock<Option<LeaseView>>,
     direct: Mutex<BTreeMap<String, String>>,
     renew: Mutex<()>,
-    renew_notify: Notify,
-    last_renew_attempt: Mutex<Option<Instant>>,
     revoked: AtomicBool,
     expiring: AtomicBool,
-    /// Set when the approver explicitly denied a renewal: further local token
-    /// requests must not spam Telegram. Reset by `install()` or an explicit renew.
-    denied: AtomicBool,
+    phase: AtomicU8,
+}
+
+/// Result of the initial approval. `NotApproved` is not fatal: the broker stays
+/// up so a later chat message or a manual renewal can ask again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartOutcome {
+    Approved,
+    NotApproved,
 }
 
 impl BrokerState {
@@ -132,20 +172,27 @@ impl BrokerState {
             lease: RwLock::new(None),
             direct: Mutex::new(BTreeMap::new()),
             renew: Mutex::new(()),
-            renew_notify: Notify::new(),
-            last_renew_attempt: Mutex::new(None),
             revoked: AtomicBool::new(false),
             expiring: AtomicBool::new(false),
-            denied: AtomicBool::new(false),
+            phase: AtomicU8::new(PHASE_ACTIVE),
         }
     }
 
-    /// First approval; a failure here aborts broker startup, which the service
-    /// manager surfaces and retries.
-    pub async fn start(&self) -> Result<(), ClientError> {
-        let output = self.source.acquire().await?;
-        self.install(output).await;
-        Ok(())
+    /// First approval. An unanswered or denied request is recorded as a phase
+    /// and does not abort startup — otherwise a service manager would restart
+    /// the broker and ask again in a loop.
+    pub async fn start(&self) -> Result<StartOutcome, ClientError> {
+        match self.begin(Trigger::Startup) {
+            Begin::Started => {}
+            Begin::Busy | Begin::Suppressed => return Ok(StartOutcome::NotApproved),
+        }
+        match self.acquire_cycle(Trigger::Startup).await {
+            Ok(()) => Ok(StartOutcome::Approved),
+            Err(ClientError::Denied) => Ok(StartOutcome::NotApproved),
+            Err(ClientError::Unanswered) => Ok(StartOutcome::NotApproved),
+            Err(ClientError::Timeout(_)) => Ok(StartOutcome::NotApproved),
+            Err(err) => Err(err),
+        }
     }
 
     pub async fn serve(
@@ -210,10 +257,10 @@ impl BrokerState {
         *self.lease.write().await = Some(view);
         self.revoked.store(false, Ordering::Release);
         self.expiring.store(false, Ordering::Release);
-        self.denied.store(false, Ordering::Release);
+        self.phase.store(PHASE_ACTIVE, Ordering::Release);
     }
 
-    async fn handle(&self, mut connection: ipc::Connection) -> io::Result<()> {
+    async fn handle(self: Arc<Self>, mut connection: ipc::Connection) -> io::Result<()> {
         let line = match tokio::time::timeout(REQUEST_TIMEOUT, connection.read_line()).await {
             Ok(Ok(Some(line))) => line,
             Ok(Ok(None)) | Ok(Err(_)) | Err(_) => return Ok(()),
@@ -253,6 +300,7 @@ impl BrokerState {
                 Err(error) => serde_json::to_vec(&error),
             },
             Ok(ipc::Request::Health) => serde_json::to_vec(&self.health().await),
+            Ok(ipc::Request::Activity) => serde_json::to_vec(&self.activity().await),
             Ok(ipc::Request::Renew) => match self.renew().await {
                 Ok(()) => serde_json::to_vec(&RenewResponse {
                     v: ipc::IPC_VERSION,
@@ -264,10 +312,21 @@ impl BrokerState {
                 }),
                 Err(err) => {
                     warn!(error = %err, "lease renewal failed");
-                    serde_json::to_vec(&ipc::ErrorResponse::new(
-                        ipc::ERROR_INTERNAL,
-                        "renewal did not complete",
-                    ))
+                    let (code, message) = match err {
+                        ClientError::Denied => (
+                            ipc::ERROR_DENIED,
+                            "the approver denied the request; nothing is retried",
+                        ),
+                        ClientError::Unanswered | ClientError::Timeout(_) => (
+                            ipc::ERROR_UNANSWERED,
+                            "nobody answered before the approval window closed",
+                        ),
+                        ClientError::LeaseUnavailable => {
+                            (ipc::ERROR_LEASE_EXPIRED, "lease is expired or revoked")
+                        }
+                        _ => (ipc::ERROR_INTERNAL, "renewal did not complete"),
+                    };
+                    serde_json::to_vec(&ipc::ErrorResponse::new(code, message))
                 }
             },
             Err(ipc::ProtocolError::VersionMismatch) => {
@@ -290,24 +349,31 @@ impl BrokerState {
 
     pub async fn token(&self, route: &str) -> Result<TokenResponse, ipc::ErrorResponse> {
         if self.revoked.load(Ordering::Acquire) {
-            return Err(self.lease_unavailable("revoked token request"));
+            return Err(lease_error());
         }
-        let lease = self.lease.read().await;
-        let Some(view) = lease.as_ref() else {
-            return Err(self.lease_unavailable("token request without a lease"));
+        let (has_lease, expires_at, grant) = {
+            let lease = self.lease.read().await;
+            match lease.as_ref() {
+                Some(view) => (true, view.expires_at, view.proxies.get(route).cloned()),
+                None => (false, None, None),
+            }
         };
         let now = Utc::now();
-        if view.is_expired(now) {
-            return Err(self.lease_unavailable("expired token request"));
+        if !has_lease {
+            self.mark_unavailable("token request without a lease").await;
+            return Err(lease_error());
         }
-        let Some(grant) = view.proxies.get(route) else {
+        if expires_at.map(|expires| now >= expires).unwrap_or(false) {
+            self.mark_unavailable("expired token request").await;
+            return Err(lease_error());
+        }
+        let Some(grant) = grant else {
             return Err(ipc::ErrorResponse::new(
                 ipc::ERROR_ROUTE_NOT_ALLOWED,
                 format!("route `{route}` is not part of this lease"),
             ));
         };
-        let expiry = view
-            .expires_at
+        let expiry = expires_at
             .map(|expires| expires.signed_duration_since(now).num_seconds().max(0) as u64)
             .unwrap_or(0);
         Ok(TokenResponse {
@@ -319,17 +385,19 @@ impl BrokerState {
 
     pub async fn take_secrets(&self) -> Result<SecretsResponse, ipc::ErrorResponse> {
         if self.revoked.load(Ordering::Acquire) {
-            return Err(self.lease_unavailable("revoked secret request"));
+            return Err(lease_error());
         }
-        let active = {
+        let (has_lease, expired) = {
             let lease = self.lease.read().await;
-            lease
-                .as_ref()
-                .map(|view| !view.is_expired(Utc::now()))
-                .unwrap_or(false)
+            match lease.as_ref() {
+                Some(view) => (true, view.is_expired(Utc::now())),
+                None => (false, true),
+            }
         };
-        if !active {
-            return Err(self.lease_unavailable("secret request without an active lease"));
+        if !has_lease || expired {
+            self.mark_unavailable("secret request without an active lease")
+                .await;
+            return Err(lease_error());
         }
         let mut guard = self.direct.lock().await;
         Ok(SecretsResponse {
@@ -360,6 +428,11 @@ impl BrokerState {
         HealthResponse {
             v: ipc::IPC_VERSION,
             ok: active && !revoked,
+            state: if active || revoked || self.phase.load(Ordering::Acquire) != PHASE_ACTIVE {
+                self.phase_name()
+            } else {
+                "expired"
+            },
             lease_expires_at: view
                 .and_then(|view| view.expires_at)
                 .map(|expires| expires.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
@@ -370,15 +443,189 @@ impl BrokerState {
         }
     }
 
-    /// Renewal is a new human decision: the broker only automates the request.
+    fn phase_name(&self) -> &'static str {
+        match self.phase.load(Ordering::Acquire) {
+            PHASE_ACTIVE => "active",
+            PHASE_PENDING => "pending",
+            PHASE_UNANSWERED => "unanswered",
+            PHASE_DENIED => "denied",
+            _ => "unknown",
+        }
+    }
+
+    /// Manual renewal: always a fresh human decision, and the only path that
+    /// may override an explicit deny.
     pub async fn renew(&self) -> Result<(), ClientError> {
         let _guard = self.renew.lock().await;
-        self.denied.store(false, Ordering::Release);
-        info!("starting a renewal session");
-        let output = self.source.acquire().await?;
-        self.install(output).await;
-        info!("lease replaced");
-        Ok(())
+        match self.begin(Trigger::Manual) {
+            Begin::Started => self.acquire_locked(Trigger::Manual).await,
+            Begin::Busy | Begin::Suppressed => {
+                // An approval is already in flight; wait for its outcome
+                // rather than opening a second Telegram message.
+                if self.lease_is_usable().await {
+                    Ok(())
+                } else {
+                    Err(ClientError::LeaseUnavailable)
+                }
+            }
+        }
+    }
+
+    /// A new chat message is the only activity that may re-arm an unanswered
+    /// request. It starts at most one session and returns immediately: the
+    /// agent's current call still fails, and the next one succeeds after the
+    /// human answers in Telegram.
+    pub async fn activity(self: Arc<Self>) -> ActivityResponse {
+        if self.lease_is_usable().await {
+            return ActivityResponse::new("active");
+        }
+        match self.phase.load(Ordering::Acquire) {
+            PHASE_PENDING => return ActivityResponse::new("pending"),
+            PHASE_DENIED => return ActivityResponse::new("denied"),
+            PHASE_ACTIVE => {
+                // The lease ran out and no poll has noticed yet.
+                self.mark_unavailable("activity with an expired lease")
+                    .await;
+            }
+            _ => {}
+        }
+        if self.phase.load(Ordering::Acquire) == PHASE_DENIED {
+            return ActivityResponse::new("denied");
+        }
+        if !self.policy.rearm_on_activity {
+            debug!("a new message cannot re-arm: rearm_on_activity is off");
+            return ActivityResponse::new("unanswered");
+        }
+        match self.begin(Trigger::Activity) {
+            Begin::Started => {
+                let state = self.clone();
+                tokio::spawn(async move {
+                    let _ = state.acquire_cycle(Trigger::Activity).await;
+                });
+                ActivityResponse::new("requested")
+            }
+            Begin::Busy => ActivityResponse::new("pending"),
+            Begin::Suppressed => ActivityResponse::new(self.phase_name()),
+        }
+    }
+
+    async fn lease_is_usable(&self) -> bool {
+        if self.revoked.load(Ordering::Acquire) {
+            return false;
+        }
+        let lease = self.lease.read().await;
+        lease
+            .as_ref()
+            .map(|view| !view.is_expired(Utc::now()))
+            .unwrap_or(false)
+    }
+
+    /// Records that the lease is gone. Expiry is an unanswered approval, so a
+    /// later chat message may ask again; an early revoke is an explicit human
+    /// decision and stays sticky.
+    pub async fn mark_unavailable(&self, reason: &str) {
+        let expired = {
+            let lease = self.lease.read().await;
+            lease
+                .as_ref()
+                .map(|view| view.is_expired(Utc::now()))
+                .unwrap_or(true)
+        };
+        let target = if expired {
+            PHASE_UNANSWERED
+        } else {
+            PHASE_DENIED
+        };
+        if self
+            .phase
+            .compare_exchange(PHASE_ACTIVE, target, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        self.revoked.store(true, Ordering::Release);
+        if target == PHASE_DENIED {
+            warn!(
+                reason,
+                "lease was revoked before its expiry; no automatic re-request"
+            );
+        } else {
+            warn!(
+                reason,
+                "lease is no longer usable; waiting for a new chat message or a manual renewal"
+            );
+        }
+    }
+
+    /// CAS the phase before doing any network work, so two callers can never
+    /// open two approval sessions.
+    fn begin(&self, trigger: Trigger) -> Begin {
+        let current = self.phase.load(Ordering::Acquire);
+        let from = match trigger {
+            Trigger::Startup | Trigger::Auto => {
+                if current != PHASE_ACTIVE {
+                    return Begin::Suppressed;
+                }
+                PHASE_ACTIVE
+            }
+            Trigger::Activity => {
+                if !self.policy.rearm_on_activity || current != PHASE_UNANSWERED {
+                    return Begin::Suppressed;
+                }
+                PHASE_UNANSWERED
+            }
+            Trigger::Manual => {
+                if current == PHASE_PENDING {
+                    return Begin::Busy;
+                }
+                current
+            }
+        };
+        match self
+            .phase
+            .compare_exchange(from, PHASE_PENDING, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => Begin::Started,
+            Err(_) => Begin::Busy,
+        }
+    }
+
+    async fn acquire_cycle(&self, trigger: Trigger) -> Result<(), ClientError> {
+        let _guard = self.renew.lock().await;
+        self.acquire_locked(trigger).await
+    }
+
+    async fn acquire_locked(&self, trigger: Trigger) -> Result<(), ClientError> {
+        info!(?trigger, "starting an approval session");
+        match self.source.acquire().await {
+            Ok(output) => {
+                self.install(output).await;
+                info!("lease installed");
+                Ok(())
+            }
+            Err(err) => {
+                self.record_failure(&err);
+                Err(err)
+            }
+        }
+    }
+
+    fn record_failure(&self, err: &ClientError) {
+        let target = match err {
+            ClientError::Denied => PHASE_DENIED,
+            _ => PHASE_UNANSWERED,
+        };
+        self.phase.store(target, Ordering::Release);
+        match err {
+            ClientError::Denied => {
+                warn!("the approver denied the request; no automatic re-request")
+            }
+            ClientError::Unanswered => warn!(
+                "no decision before the approval window closed; it counts as a denial \
+                 and will not repeat until a new chat message"
+            ),
+            other => warn!(error = %other, "approval failed; waiting for a new chat message"),
+        }
     }
 
     async fn lease_expires_at(&self) -> Option<DateTime<Utc>> {
@@ -400,77 +647,14 @@ impl BrokerState {
             .map(|grant| grant.lease_token.clone())
     }
 
-    /// Marks the lease unusable locally and asks the renewal loop to start a
-    /// new approval cycle. `--token` keeps failing until a new lease is
-    /// installed, so no stale token is ever handed to the agent.
-    pub fn mark_revoked(&self) {
-        if !self.revoked.swap(true, Ordering::AcqRel) {
-            warn!("lease was revoked or expired on the server; the broker stops issuing tokens");
-            self.request_renewal("lease revoked on the server");
-        }
-    }
-
-    /// Wake the renewal loop. This never mints a token by itself: a human still
-    /// has to press Approve in Telegram for the new session.
-    fn request_renewal(&self, reason: &str) {
-        if self.denied.load(Ordering::Acquire) {
-            debug!(
-                reason = reason,
-                "renewal suppressed after an explicit denial"
-            );
-            return;
-        }
-        info!(reason = reason, "requesting a new approval in Telegram");
-        self.renew_notify.notify_one();
-    }
-
-    fn lease_unavailable(&self, reason: &str) -> ipc::ErrorResponse {
-        self.request_renewal(reason);
-        lease_error()
-    }
-
-    /// Throttled renewal. `RENEW_RETRY` bounds how often a revoked or
-    /// unauthorized request can generate approval messages in Telegram.
-    async fn try_auto_renew(&self, reason: &str) -> bool {
-        {
-            let mut last = self.last_renew_attempt.lock().await;
-            if last
-                .map(|attempt| attempt.elapsed() < RENEW_RETRY)
-                .unwrap_or(false)
-            {
-                return false;
-            }
-            *last = Some(Instant::now());
-        }
-        info!(
-            reason = reason,
-            "auto-renewing: sending a new approval request"
-        );
-        match self.renew().await {
-            Ok(()) => {
-                info!("lease replaced after {}", reason);
-                true
-            }
-            Err(ClientError::Denied) => {
-                self.denied.store(true, Ordering::Release);
-                warn!("renewal denied by the approver; no further automatic requests");
-                false
-            }
-            Err(err) => {
-                warn!(error = %err, reason = reason, "auto-renew failed; retrying in a minute");
-                false
-            }
-        }
-    }
-
     async fn poll_lease(self: Arc<Self>, api: Arc<ApiClient>, mut shutdown: watch::Receiver<bool>) {
         loop {
             tokio::select! {
                 _ = shutdown.changed() => return,
                 _ = tokio::time::sleep(self.policy.lease_check) => {}
             }
-            // Keep polling after a revocation: `renew()` installs a fresh
-            // lease and clears the flag, and the new token must be watched too.
+            // Keep polling after a revocation: a later approval installs a
+            // fresh lease and the new token must be watched too.
             if self.revoked.load(Ordering::Acquire) {
                 continue;
             }
@@ -485,9 +669,15 @@ impl BrokerState {
                         view.expires_at = Some(expires_at);
                     }
                 }
-                Ok(LeaseStatusResponse::ExpiredOrRevoked) => self.mark_revoked(),
+                Ok(LeaseStatusResponse::ExpiredOrRevoked) => {
+                    self.mark_unavailable("the server reports the lease gone")
+                        .await
+                }
                 // 401/403 is the server saying this lease is unknown/revoked.
-                Err(ClientError::Auth(_)) => self.mark_revoked(),
+                Err(ClientError::Auth(_)) => {
+                    self.mark_unavailable("the server rejected the lease token")
+                        .await
+                }
                 // An older server without the route answers 404: keep serving
                 // and let the expiry timer decide.
                 Err(err) => debug!(error = %err, "lease status poll failed"),
@@ -495,39 +685,26 @@ impl BrokerState {
         }
     }
 
+    /// Only the opt-in `auto_renew` asks before expiry. An unanswered request
+    /// becomes a phase and is never retried here.
     async fn renew_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 _ = shutdown.changed() => return,
-                _ = self.renew_notify.notified() => {
-                    if !self.denied.load(Ordering::Acquire) {
-                        let _ = self.try_auto_renew("revoked or unauthorized request").await;
-                    }
-                    continue;
-                }
                 _ = ticker.tick() => {}
             }
 
-            let revoked = self.revoked.load(Ordering::Acquire);
-            let expiring = {
-                let Some(expires_at) = self.lease_expires_at().await else {
-                    continue;
-                };
-                let threshold = chrono::Duration::from_std(self.policy.renew_before)
-                    .unwrap_or_else(|_| chrono::Duration::seconds(600));
-                expires_at.signed_duration_since(Utc::now()) <= threshold
-            };
-
-            if revoked {
-                // Retry after a transient failure; `try_auto_renew` throttles.
-                if !self.denied.load(Ordering::Acquire) {
-                    let _ = self.try_auto_renew("revoked lease").await;
-                }
+            if self.phase.load(Ordering::Acquire) != PHASE_ACTIVE {
                 continue;
             }
-            if !expiring {
+            let Some(expires_at) = self.lease_expires_at().await else {
+                continue;
+            };
+            let threshold = chrono::Duration::from_std(self.policy.renew_before)
+                .unwrap_or_else(|_| chrono::Duration::seconds(600));
+            if expires_at.signed_duration_since(Utc::now()) > threshold {
                 continue;
             }
             if !self.expiring.swap(true, Ordering::AcqRel) {
@@ -536,7 +713,12 @@ impl BrokerState {
             if !self.policy.auto_renew {
                 continue;
             }
-            let _ = self.try_auto_renew("lease expiring").await;
+            if self.begin(Trigger::Auto) == Begin::Started {
+                let state = self.clone();
+                tokio::spawn(async move {
+                    let _ = state.acquire_cycle(Trigger::Auto).await;
+                });
+            }
         }
     }
 }
