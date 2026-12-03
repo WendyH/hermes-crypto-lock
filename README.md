@@ -105,6 +105,22 @@ You need:
   [engineering index](docs/engineering/index.md).
 - **All documentation:** [docs/index.md](docs/index.md).
 
+### 2.0 alpha (one binary)
+
+```bash
+export HCL_TELEGRAM_BOT_TOKEN='...'
+curl -fsSL https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install.sh \
+  | sudo bash -s -- --url https://203.0.113.10:9443 \
+      --chat-id 123456789 --approvers 123456789
+```
+
+The server installer downloads `hcl`, writes `/etc/hermes-crypto-lock/config.toml`
+and a systemd unit. Provider secrets and clients are added afterwards with
+`hcl server provider add`, `hcl server secret set` and `hcl server client add`.
+`specs/v2-status.md` lists what the alpha does and what is still missing.
+
+### 1.2 installers
+
 ```bash
 # get the installers
 gh release download v1.2.0 -R WendyH/hermes-crypto-lock \
@@ -126,8 +142,9 @@ cryptographic signature.
 
 ## Status
 
-- Version `1.2.0`; Linux x86_64 server and Linux/Windows x86_64 clients.
-- 142 tests across six crates; `cargo audit` is a blocking CI gate.
+- Version `2.0.0-alpha.1` (one `hcl` binary, TOML, single-use enrollment) on top of
+  the shipped `1.2.0`; Linux x86_64 server and Linux/Windows x86_64 clients.
+- 152 tests across six crates; `cargo audit` is a blocking CI gate.
 - Live end-to-end approval has been exercised in the author's deployment (Hermes
   Agent runs on it), but no reproducible transcript or CI test is in this
   repository. Run the [acceptance check](docs/internal/acceptance.md) on your own

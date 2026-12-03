@@ -39,7 +39,7 @@ jobs:
           root="dist/hermes-crypto-lock-${version}"
           mkdir -p "$root/bin" "$root/deploy/systemd" "$root/deploy/windows" "$root/integrations/hermes"
           cp target/release/hcl target/release/hcl-server target/release/vault-client "$root/bin/"
-          cp deploy/install-server.sh deploy/install-client.sh deploy/install-client.ps1 \
+          cp deploy/install-server.sh deploy/install.sh deploy/install-client.sh deploy/install-client.ps1 \
              deploy/install-helpers.ps1 deploy/server.example.yaml deploy/vault.example.yaml deploy/README.md "$root/deploy/"
           cp deploy/systemd/*.in "$root/deploy/systemd/"
           cp deploy/windows/install-broker-service.ps1 "$root/deploy/windows/"

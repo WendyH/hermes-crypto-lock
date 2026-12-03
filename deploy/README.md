@@ -7,8 +7,10 @@ This folder is a self-contained build. Full documentation:
 
 | Path | Contents |
 | --- | --- |
+| `bin/hcl` | unified 2.0 CLI: server, client, broker (both archives) |
 | `bin/hcl-server` | vault server, API, proxy, admin CLI (Linux archive only) |
-| `bin/vault-client` | one-shot client, broker, `--token` / `--secrets` (both archives) |
+| `bin/vault-client` | one-shot client, broker, `--token` / `--secrets` (both archives; thin wrapper) |
+| `deploy/install.sh` | Linux server one-liner for 2.0 (`hcl server setup` + systemd unit) |
 | `deploy/install-server.sh` | Linux server installer (systemd) |
 | `deploy/install-client.sh` | Linux client installer |
 | `deploy/install-client.ps1` | Windows client installer (needs `install-helpers.ps1`) |
@@ -21,7 +23,20 @@ This folder is a self-contained build. Full documentation:
 
 ## Install
 
-Server (Linux, root):
+2.0 alpha server (Linux, root) — one line, token from the environment:
+
+```bash
+export HCL_TELEGRAM_BOT_TOKEN='...'
+curl -fsSL https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install.sh \
+  | sudo bash -s -- --url https://203.0.113.10:9443 \
+      --chat-id 123456789 --approvers 123456789
+```
+
+The script downloads `bin/hcl`, creates `/etc/hermes-crypto-lock/config.toml`
+and `/var/lib/hermes-crypto-lock`, installs the `hcl.service` unit and starts it.
+It does not re-run setup on upgrades and never restarts an existing service.
+
+1.2 server (Linux, root):
 
 ```bash
 sudo bash deploy/install-server.sh --version 1.2.0
