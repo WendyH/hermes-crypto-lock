@@ -11,9 +11,11 @@ hcl-core.workspace = true
 chrono.workspace = true
 ipnet.workspace = true
 secrecy.workspace = true
-serde.workspace = true
-serde_yaml.workspace = true
-thiserror.workspace = true
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
 url.workspace = true
 zeroize.workspace = true
 

@@ -1,0 +1,723 @@
+//! Version 2 TOML configuration.
+//!
+//! The user-facing schema is deliberately small: the server file has global
+//! providers, Telegram routing and defaults; the client file has four lines.
+//! Conversion to the existing internal `ServerConfig`/`ClientConfig` keeps the
+//! proven lease, approval and proxy machinery unchanged.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+use hcl_core::base64url;
+use hcl_core::ids::ClientId;
+use ipnet::IpNet;
+use secrecy::SecretString;
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::{
+    BrokerConfig, ClientConfig, ClientProfile, ClientTlsConfig, ConfigError, LimitsConfig,
+    LogConfig, ServerConfig, SpkiPin, TelegramRouting, TlsConfig, TlsVersion, UpstreamRoute,
+};
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerFile {
+    pub server: ServerSection,
+    #[serde(default)]
+    pub tls: TlsSection,
+    pub telegram: TelegramSection,
+    #[serde(default)]
+    pub providers: BTreeMap<String, ProviderSection>,
+    #[serde(default)]
+    pub defaults: DefaultsSection,
+    #[serde(default)]
+    pub limits: LimitsSection,
+    #[serde(default)]
+    pub clients: BTreeMap<String, ClientSection>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerSection {
+    pub listen: String,
+    pub url: String,
+    #[serde(default = "default_state_dir")]
+    pub state_dir: PathBuf,
+    #[serde(default = "default_log")]
+    pub log: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsSection {
+    #[serde(default = "default_tls_mode")]
+    pub mode: String,
+    #[serde(default = "default_tls_days")]
+    pub days: u32,
+    #[serde(default)]
+    pub pin: Option<String>,
+    #[serde(default)]
+    pub cert: Option<PathBuf>,
+    #[serde(default)]
+    pub key: Option<PathBuf>,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+}
+
+impl Default for TlsSection {
+    fn default() -> Self {
+        Self {
+            mode: default_tls_mode(),
+            days: default_tls_days(),
+            pin: None,
+            cert: None,
+            key: None,
+            domain: None,
+            email: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelegramSection {
+    pub bot_token: String,
+    pub chat_id: i64,
+    pub approvers: Vec<i64>,
+    #[serde(default)]
+    pub thread_id: Option<i32>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderSection {
+    pub upstream: String,
+    pub secret: String,
+    pub header: String,
+    pub format: String,
+    #[serde(default = "default_prefix")]
+    pub path_prefix: String,
+    #[serde(default = "default_methods")]
+    pub methods: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultsSection {
+    #[serde(default)]
+    pub providers: Vec<String>,
+    #[serde(default)]
+    pub allow: AllowSpec,
+    #[serde(default = "default_true")]
+    pub ip_binding: bool,
+    #[serde(default = "default_session")]
+    pub session_ttl: String,
+    #[serde(default = "default_lease")]
+    pub lease_ttl: String,
+    #[serde(default = "default_secrets")]
+    pub secrets_ttl: String,
+    #[serde(default = "default_max_pending")]
+    pub max_pending: u8,
+    #[serde(default = "default_renewal")]
+    pub renewal: String,
+    #[serde(default = "default_proxy_timeout")]
+    pub proxy_timeout: String,
+}
+
+impl Default for DefaultsSection {
+    fn default() -> Self {
+        Self {
+            providers: Vec::new(),
+            allow: AllowSpec::default(),
+            ip_binding: true,
+            session_ttl: default_session(),
+            lease_ttl: default_lease(),
+            secrets_ttl: default_secrets(),
+            max_pending: 1,
+            renewal: default_renewal(),
+            proxy_timeout: default_proxy_timeout(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum AllowSpec {
+    Auto(AutoTag),
+    Nets(Vec<IpNet>),
+}
+
+impl Default for AllowSpec {
+    fn default() -> Self {
+        Self::Auto(AutoTag::Auto)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AutoTag {
+    #[default]
+    Auto,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitsSection {
+    #[serde(default = "default_limit")]
+    pub enroll_starts_per_minute_per_ip: u32,
+    #[serde(default = "default_limit")]
+    pub leases_per_minute_per_client: u32,
+    #[serde(default = "default_limit")]
+    pub proxy_per_minute_per_lease: u32,
+}
+
+impl Default for LimitsSection {
+    fn default() -> Self {
+        Self {
+            enroll_starts_per_minute_per_ip: default_limit(),
+            leases_per_minute_per_client: default_limit(),
+            proxy_per_minute_per_lease: default_limit(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientSection {
+    pub label: String,
+    #[serde(default)]
+    pub allow: Option<AllowSpec>,
+    #[serde(default)]
+    pub providers: Option<Vec<String>>,
+    #[serde(default)]
+    pub session_ttl: Option<String>,
+    #[serde(default)]
+    pub lease_ttl: Option<String>,
+    #[serde(default)]
+    pub max_pending: Option<u8>,
+    #[serde(default)]
+    pub renewal: Option<String>,
+    #[serde(default)]
+    pub ip_binding: Option<bool>,
+    #[serde(default)]
+    pub token_hash: Option<String>,
+    #[serde(default)]
+    pub created: Option<DateTime<Utc>>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Internal: where the encrypted per-client container lives.
+    #[serde(default)]
+    pub vault_file: Option<PathBuf>,
+}
+
+// ---------------------------------------------------------------------------
+// Client file and join URI
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientFile {
+    pub server: String,
+    pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
+    /// Written by `hcl join`; the wire protocol still needs the stable id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinPayload {
+    pub v: u8,
+    /// Public base URL.
+    pub u: String,
+    /// Client id (lowercase, stable).
+    pub id: String,
+    /// Long-lived client auth token.
+    pub t: String,
+    /// SPKI pin.
+    pub p: String,
+    /// PEM certificate, base64.
+    pub ca: String,
+    /// Expiry, ISO-8601.
+    pub e: DateTime<Utc>,
+}
+
+pub fn encode_join(payload: &JoinPayload) -> Result<String, String> {
+    let json = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
+    Ok(format!("hcl://join/{}", base64url::encode(&json)))
+}
+
+pub fn decode_join(uri: &str) -> Result<JoinPayload, String> {
+    let raw = uri
+        .strip_prefix("hcl://join/")
+        .ok_or_else(|| "join URI must start with hcl://join/".to_string())?;
+    let bytes = base64url::decode(raw).map_err(|e| format!("join URI is not base64url: {e}"))?;
+    let payload: JoinPayload =
+        serde_json::from_slice(&bytes).map_err(|e| format!("join URI payload: {e}"))?;
+    if payload.v != 2 {
+        return Err(format!("unsupported join version {}", payload.v));
+    }
+    if payload.e < Utc::now() {
+        return Err("join URI has expired".to_string());
+    }
+    Ok(payload)
+}
+
+// ---------------------------------------------------------------------------
+// Loading and conversion
+// ---------------------------------------------------------------------------
+
+impl ServerFile {
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        toml::from_str(&raw).map_err(|source| ConfigError::ParseToml {
+            path: path.to_path_buf(),
+            message: source.to_string(),
+        })
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        let text = toml::to_string_pretty(self).map_err(|source| ConfigError::Serialize {
+            path: path.to_path_buf(),
+            message: source.to_string(),
+        })?;
+        write_atomic(path, text.as_bytes())
+    }
+
+    /// Convert to the internal schema. Vault validation is still done by
+    /// `ServerConfig::validate` with the master key.
+    pub fn to_internal(&self) -> Result<ServerConfig, String> {
+        let bind = self
+            .server
+            .listen
+            .parse()
+            .map_err(|e| format!("server.listen: {e}"))?;
+        let public_base_url =
+            Url::parse(&self.server.url).map_err(|e| format!("server.url: {e}"))?;
+        let bot_token = resolve_secret(&self.telegram.bot_token)?;
+        if self.telegram.approvers.is_empty() {
+            return Err("telegram.approvers must not be empty".to_string());
+        }
+        let tls = TlsConfig {
+            cert_path: self
+                .tls
+                .cert
+                .clone()
+                .unwrap_or_else(|| self.server.state_dir.join("tls/cert.pem")),
+            key_path: self
+                .tls
+                .key
+                .clone()
+                .unwrap_or_else(|| self.server.state_dir.join("tls/key.pem")),
+            min_protocol: TlsVersion::Tls13,
+        };
+
+        let mut clients = Vec::with_capacity(self.clients.len());
+        for (id, section) in &self.clients {
+            let client_id = ClientId::parse(id.clone()).map_err(|e| e.to_string())?;
+            let token_hash = section.token_hash.clone().ok_or_else(|| {
+                format!("clients.{id}.token_hash is missing; run `hcl server client add`")
+            })?;
+            let providers = section
+                .providers
+                .clone()
+                .unwrap_or_else(|| self.defaults.providers.clone());
+            let mut proxy_routes = BTreeMap::new();
+            for name in &providers {
+                let provider = self
+                    .providers
+                    .get(name)
+                    .ok_or_else(|| format!("clients.{id}: unknown provider `{name}`"))?;
+                let upstream_url = Url::parse(&provider.upstream)
+                    .map_err(|e| format!("providers.{name}.upstream: {e}"))?;
+                proxy_routes.insert(
+                    name.clone(),
+                    UpstreamRoute {
+                        upstream_url,
+                        secret_key: provider.secret.clone(),
+                        inject_header: provider.header.clone(),
+                        inject_format: provider.format.clone(),
+                        path_prefix: provider.path_prefix.clone(),
+                        allowed_methods: provider.methods.clone(),
+                    },
+                );
+            }
+
+            let allow = section
+                .allow
+                .clone()
+                .unwrap_or_else(|| self.defaults.allow.clone());
+            let allowed_cidrs = match allow {
+                AllowSpec::Auto(_) => Vec::new(),
+                AllowSpec::Nets(nets) => nets,
+            };
+            let session_ttl = parse_seconds(
+                section
+                    .session_ttl
+                    .as_deref()
+                    .unwrap_or(&self.defaults.session_ttl),
+            )?;
+            let lease_ttl = parse_seconds(
+                section
+                    .lease_ttl
+                    .as_deref()
+                    .unwrap_or(&self.defaults.lease_ttl),
+            )?;
+
+            clients.push(ClientProfile {
+                client_id: client_id.clone(),
+                description: Some(section.label.clone()),
+                auth_token_hash: token_hash,
+                vault_file_path: section.vault_file.clone().unwrap_or_else(|| {
+                    self.server
+                        .state_dir
+                        .join("vaults")
+                        .join(format!("{id}.vault"))
+                }),
+                telegram: TelegramRouting::Shared {
+                    chat_id: self.telegram.chat_id,
+                    message_thread_id: self.telegram.thread_id,
+                },
+                approver_ids: self.telegram.approvers.clone(),
+                allowed_cidrs,
+                max_pending_sessions: section.max_pending.unwrap_or(self.defaults.max_pending),
+                session_ttl_seconds: session_ttl.min(u16::MAX as u64) as u16,
+                lease_ttl_seconds: lease_ttl.min(u32::MAX as u64) as u32,
+                bind_lease_to_peer_ip: section.ip_binding.unwrap_or(self.defaults.ip_binding),
+                proxy_routes,
+                enabled: section.enabled,
+            });
+        }
+
+        Ok(ServerConfig {
+            version: 1,
+            public_base_url,
+            bind,
+            metrics_bind: None,
+            tls,
+            telegram_shared_bot_token: Some(SecretString::from(bot_token)),
+            limits: LimitsConfig {
+                init_per_minute_per_client: self.limits.leases_per_minute_per_client,
+                status_per_minute_per_client: 60,
+                init_per_minute_per_ip: self.limits.enroll_starts_per_minute_per_ip,
+                proxy_per_minute_per_lease: self.limits.proxy_per_minute_per_lease,
+            },
+            clients,
+        })
+    }
+}
+
+impl ClientFile {
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        toml::from_str(&raw).map_err(|source| ConfigError::ParseToml {
+            path: path.to_path_buf(),
+            message: source.to_string(),
+        })
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        let text = toml::to_string_pretty(self).map_err(|source| ConfigError::Serialize {
+            path: path.to_path_buf(),
+            message: source.to_string(),
+        })?;
+        write_atomic(path, text.as_bytes())
+    }
+
+    pub fn to_internal(&self, ca_file: Option<PathBuf>) -> Result<ClientConfig, String> {
+        let server_url = Url::parse(&self.server).map_err(|e| format!("server: {e}"))?;
+        let client_id = ClientId::parse(
+            self.client_id
+                .clone()
+                .ok_or_else(|| "client.toml is missing client_id; run `hcl join`".to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        let pin = self
+            .pin
+            .clone()
+            .map(|p| SpkiPin::parse(&p))
+            .transpose()?
+            .ok_or_else(|| "client.toml is missing pin".to_string())?;
+        let socket = default_socket(&client_id);
+        Ok(ClientConfig {
+            server_url,
+            client_id,
+            auth_token: SecretString::from(self.token.clone()),
+            tls: ClientTlsConfig {
+                verify_platform_roots: false,
+                pin_sha256: vec![pin],
+                ca_file,
+            },
+            timeout_ms: 150_000,
+            poll_interval_ms: 1_000,
+            broker: Some(BrokerConfig {
+                socket,
+                renew_before_seconds: 600,
+                auto_renew: false,
+                lease_check_seconds: 10,
+                rearm_on_activity: true,
+            }),
+            log: LogConfig {
+                level: "warn".to_string(),
+                file: None,
+            },
+        })
+    }
+}
+
+pub fn default_socket(client_id: &ClientId) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(format!(r"\\.\pipe\hcl-{}", client_id.as_str()))
+    }
+    #[cfg(not(windows))]
+    {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/run/user/0"));
+        runtime
+            .join("hcl")
+            .join(format!("{}.sock", client_id.as_str()))
+    }
+}
+
+fn resolve_secret(raw: &str) -> Result<String, String> {
+    if let Some(name) = raw.strip_prefix("env:") {
+        std::env::var(name).map_err(|_| format!("environment variable {name} is not set"))
+    } else {
+        Ok(raw.to_string())
+    }
+}
+
+pub fn parse_seconds(raw: &str) -> Result<u64, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("empty duration".to_string());
+    }
+    if let Ok(value) = raw.parse::<u64>() {
+        return Ok(value);
+    }
+    let (number, unit) = raw.split_at(raw.len() - 1);
+    let value: u64 = number
+        .parse()
+        .map_err(|_| format!("invalid duration `{raw}`"))?;
+    let multiplier = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
+        _ => return Err(format!("invalid duration unit in `{raw}`")),
+    };
+    Ok(value * multiplier)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| ConfigError::Read {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes).map_err(|source| ConfigError::Read {
+        path: tmp.clone(),
+        source,
+    })?;
+    std::fs::rename(&tmp, path).map_err(|source| ConfigError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(())
+}
+
+fn default_state_dir() -> PathBuf {
+    PathBuf::from("/var/lib/hcl")
+}
+fn default_log() -> String {
+    "info".to_string()
+}
+fn default_tls_mode() -> String {
+    "auto".to_string()
+}
+fn default_tls_days() -> u32 {
+    365
+}
+fn default_prefix() -> String {
+    "/".to_string()
+}
+fn default_methods() -> Vec<String> {
+    vec!["GET".to_string(), "POST".to_string()]
+}
+fn default_session() -> String {
+    "2m".to_string()
+}
+fn default_lease() -> String {
+    "8h".to_string()
+}
+fn default_secrets() -> String {
+    "8h".to_string()
+}
+fn default_renewal() -> String {
+    "on_activity".to_string()
+}
+fn default_proxy_timeout() -> String {
+    "10m".to_string()
+}
+fn default_limit() -> u32 {
+    10
+}
+fn default_max_pending() -> u8 {
+    1
+}
+fn default_true() -> bool {
+    true
+}
+
+impl DefaultsSection {
+    pub fn session_seconds(&self) -> Result<u64, String> {
+        parse_seconds(&self.session_ttl)
+    }
+    pub fn lease_seconds(&self) -> Result<u64, String> {
+        parse_seconds(&self.lease_ttl)
+    }
+    pub fn secrets_seconds(&self) -> Result<u64, String> {
+        parse_seconds(&self.secrets_ttl)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> ServerFile {
+        toml::from_str(
+            r#"
+[server]
+listen = "0.0.0.0:9443"
+url = "https://147.45.216.66:9443"
+state_dir = "/var/lib/hcl"
+
+[telegram]
+bot_token = "env:HCL_TEST_BOT_TOKEN"
+chat_id = -1001234567890
+approvers = [111111111]
+
+[providers.opencode]
+upstream = "https://api.opencode.ai"
+secret = "OPENCODE_GO_KEY"
+header = "Authorization"
+format = "Bearer {secret}"
+path_prefix = "/v1/"
+
+[defaults]
+providers = ["opencode"]
+session_ttl = "2m"
+lease_ttl = "8h"
+
+[clients.01jex3k8q9v7m2n4p6r8t0w2xz]
+label = "hcl-win-prod-01"
+allow = ["5.182.27.183/32"]
+token_hash = "blake3$7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069"
+"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn converts_server_file_to_internal_schema() {
+        std::env::set_var("HCL_TEST_BOT_TOKEN", "123:abc");
+        let file = sample();
+        let internal = file.to_internal().unwrap();
+        assert_eq!(internal.version, 1);
+        assert_eq!(internal.bind.to_string(), "0.0.0.0:9443");
+        assert_eq!(internal.clients.len(), 1);
+        let client = &internal.clients[0];
+        assert_eq!(client.client_id.as_str(), "01jex3k8q9v7m2n4p6r8t0w2xz");
+        assert_eq!(client.session_ttl_seconds, 120);
+        assert_eq!(client.lease_ttl_seconds, 28_800);
+        assert_eq!(client.proxy_routes.len(), 1);
+        assert_eq!(
+            client.proxy_routes["opencode"].secret_key,
+            "OPENCODE_GO_KEY"
+        );
+        assert_eq!(client.approver_ids, vec![111111111]);
+        assert_eq!(client.allowed_cidrs.len(), 1);
+        assert_eq!(internal.limits.init_per_minute_per_client, 10);
+        assert_eq!(internal.limits.init_per_minute_per_ip, 10);
+        assert_eq!(internal.limits.proxy_per_minute_per_lease, 10);
+    }
+
+    #[test]
+    fn missing_provider_is_rejected() {
+        std::env::set_var("HCL_TEST_BOT_TOKEN", "123:abc");
+        let mut file = sample();
+        file.defaults.providers = vec!["missing".to_string()];
+        assert!(file.to_internal().unwrap_err().contains("unknown provider"));
+    }
+
+    #[test]
+    fn join_uri_round_trips_and_rejects_expiry() {
+        let payload = JoinPayload {
+            v: 2,
+            u: "https://147.45.216.66:9443".to_string(),
+            id: "01jex3k8q9v7m2n4p6r8t0w2xz".to_string(),
+            t: "hcl_c2_token".to_string(),
+            p: "pin".to_string(),
+            ca: "pem".to_string(),
+            e: Utc::now() + chrono::Duration::minutes(15),
+        };
+        let uri = encode_join(&payload).unwrap();
+        let decoded = decode_join(&uri).unwrap();
+        assert_eq!(decoded.id, payload.id);
+
+        let mut expired = payload;
+        expired.e = Utc::now() - chrono::Duration::seconds(1);
+        let uri = encode_join(&expired).unwrap();
+        assert!(decode_join(&uri).unwrap_err().contains("expired"));
+    }
+
+    #[test]
+    fn durations_accept_units_and_numbers() {
+        assert_eq!(parse_seconds("120").unwrap(), 120);
+        assert_eq!(parse_seconds("2m").unwrap(), 120);
+        assert_eq!(parse_seconds("8h").unwrap(), 28_800);
+        assert_eq!(parse_seconds("1d").unwrap(), 86_400);
+        assert!(parse_seconds("2w").is_err());
+    }
+
+    #[test]
+    fn client_file_converts_to_internal() {
+        let file: ClientFile = toml::from_str(
+            r#"
+server = "https://147.45.216.66:9443"
+token = "hcl_c2_token"
+pin = "pNAoJFd-PhKPAQDnGbFbN7UueLvij8T9FpRqsqWmL24"
+client_id = "01jex3k8q9v7m2n4p6r8t0w2xz"
+"#,
+        )
+        .unwrap();
+        let internal = file.to_internal(None).unwrap();
+        assert_eq!(internal.client_id.as_str(), "01jex3k8q9v7m2n4p6r8t0w2xz");
+        assert!(!internal.tls.verify_platform_roots);
+        assert_eq!(internal.tls.pin_sha256.len(), 1);
+        assert!(internal.broker.is_some());
+    }
+}

@@ -17,7 +17,10 @@ pub fn load(path: &Path) -> Result<LoadedConfig, (ExitCode, String)> {
                 ExitCode::ConfigMissing
             }
             ConfigError::Read { .. } => ExitCode::ConfigMissing,
-            ConfigError::Parse { .. } | ConfigError::Invalid(_) => ExitCode::Config,
+            ConfigError::Parse { .. }
+            | ConfigError::ParseToml { .. }
+            | ConfigError::Serialize { .. }
+            | ConfigError::Invalid(_) => ExitCode::Config,
         };
         (code, err.to_string())
     })?;

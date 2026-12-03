@@ -1,0 +1,312 @@
+---
+id: hcl-v2-cli
+type: module-design
+title: "CLI 2.0: один бинарь, команды, коды возврата, установка"
+status: draft
+parent: hcl-v2-overview
+depends-on: [hcl-v2-overview, hcl-v2-configuration, hcl-v2-api]
+tags: [v2, cli, install, systemd, windows]
+---
+
+# CLI 2.0
+
+Один бинарь `hcl` на сервер и клиент. Серверные команды собраны под `hcl server`, клиентские —
+в корне. Это убирает двусмысленность «какая это сторона» и позволяет ставить один артефакт.
+
+```
+hcl server setup | serve | client | secret | tls | doctor | config | reload | rekey
+hcl join | login | status | token | renew | activity | broker | logout | doctor
+```
+
+Глобальные флаги: `--config <path>`, `--json`, `--quiet`, `--verbose`, `--version`.
+Приоритет конфига: `--config` > `HCL_CONFIG` > путь по умолчанию. Логи всегда в stderr;
+stdout — только полезный результат.
+
+## Сервер
+
+### setup
+
+```bash
+sudo hcl server setup
+```
+
+Мастер спрашивает: публичный URL (по умолчанию — первый не-loopback IP), listen, bot token
+(скрытый ввод), chat id (может определить сам через `getUpdates` после «напиши боту»),
+approver id, режим TLS. Пишет `/etc/hcl/config.toml`, `secrets.env`, `master.key`, генерирует
+сертификат, ставит systemd-юнит, запускает сервис и печатает:
+
+```
+Server: https://147.45.216.66:9443
+Pin:    pNAoJFd-PhKPAQDnGbFbN7UueLvij8T9FpRqsqWmL24
+Next:   hcl server client add <name>
+```
+
+Неинтерактивный режим: `--non-interactive` + `HCL_URL`, `HCL_TELEGRAM_BOT_TOKEN`,
+`HCL_CHAT_ID`, `HCL_APPROVERS`. Bot token из argv не принимается — только env или скрытый
+ввод.
+
+### client
+
+```bash
+hcl server client add hcl-win-prod-02
+# hcl://join/eyJ2IjoyLCJ1IjoiaHR0cHM6...
+
+hcl server client add hcl-win-prod-02 --expires 30m --allow auto --providers opencode
+hcl server client add hcl-win-prod-02 --json
+hcl server client ls
+hcl server client rename hcl-win-prod-02 DESKTOP-ABC
+hcl server client allow hcl-win-prod-02 5.182.27.183/32
+hcl server client allow hcl-win-prod-02 --auto
+hcl server client enable hcl-win-prod-02
+hcl server client rotate hcl-win-prod-02   # старый токен умирает сразу
+hcl server client disable hcl-win-prod-02  # лизы отзываются немедленно
+hcl server client rm hcl-win-prod-02
+hcl server client ls --pending             # ещё не погашенные join-коды
+```
+
+`add` создаёт pending enrollment, резервирует ULID и label и печатает URI один раз; профиль
+и `token_hash` появляются в конфиге только после успешного `hcl join`. `--json` возвращает
+`{"enrollment":{"label":"...","expires_at":"..."},"uri":"hcl://..."}`. `ls` показывает label,
+ULID, allow, провайдеров и состояние. `rotate` инвалидирует старый токен сразу — клиент должен
+пройти join/login заново.
+
+### secret
+
+```bash
+hcl server secret set OPENCODE_GO_KEY              # скрытый ввод
+hcl server secret set --client hcl-win-prod-01 DB_PASS
+hcl server secret ls
+hcl server secret rm OPENCODE_GO_KEY
+```
+
+Значение никогда не передаётся аргументом. `--from-file <path>` — только для автоматизации,
+файл `0600`, читается целиком. `secret set` обновляет vault атомарно и посылает `SIGHUP`.
+
+### tls
+
+```bash
+hcl server tls show                 # subject, not_after, pin, режим
+hcl server tls renew                # тот же ключ; пин не меняется
+hcl server tls renew --new-key      # пин меняется; все клиенты переподключаются
+hcl server tls renew --days 365
+```
+
+### doctor
+
+```bash
+hcl server doctor
+```
+
+Проверяет: конфиг и права файлов, мастер-ключ, расшифровку vault'ов, сертификат и его срок
+(предупреждение меньше 30 дней), Telegram `getMe` и доступность чата, listen/порт, systemd,
+рассинхронизацию часов, место на диске. Код возврата `0` — всё зелёное, `1` — есть ошибки,
+`2` — предупреждения. `--json` — машинный вывод.
+
+### config и reload
+
+```bash
+hcl server config show
+hcl server config validate
+hcl server config edit       # $EDITOR, затем validate; при ошибке файл не применяется
+hcl server reload            # SIGHUP, если watcher не сработал
+```
+
+### rekey
+
+```bash
+hcl server rekey --new-key-file /root/hcl-master.new
+```
+
+Перешифровывает `providers.vault` и все direct-vault'ы. Выполняется при остановленном сервисе
+или с блокировкой записи.
+
+## Клиент
+
+### join
+
+```bash
+hcl join 'hcl://join/eyJ2IjoyLCJ1Ijoi...'
+hcl join                 # скрытый ввод URI, чтобы не попасть в history
+hcl join -               # URI из stdin
+```
+
+Погашает секрет, пишет `client.toml` (0600), сохраняет `ca.pem`, печатает:
+
+```
+Enrolled as hcl-win-prod-02 (01JEX...).
+Broker: installed and started.
+Next: hcl status
+```
+
+Если брокер уже установлен как сервис — перезапускает его. Если нет — печатает команду
+`hcl broker --install`.
+
+### login
+
+```bash
+hcl login https://147.45.216.66:9443 --pin pNAo...
+hcl login https://... --pin ... --label hcl-win-prod-02
+```
+
+Печатает код, ждёт одобрения в Telegram, затем пишет конфиг так же, как `join`. Таймаут
+ожидания — 10 минут; `Ctrl-C` отменяет заявку (`DELETE /v2/enroll/{id}`). `--pin` обязателен
+для self-signed сервера и опускается, если сервер использует публичный CA (`tls.pin="optional"`).
+
+### Повседневные команды
+
+```bash
+hcl status
+hcl status --json
+hcl token                  # JSON-строка для key_cmd
+hcl token opencode
+hcl secrets                # direct-секреты из RAM брокера
+hcl secrets --renew        # новое одобрение после deny/истечения
+hcl renew                  # попросить новое одобрение
+hcl activity               # сигнал из плагина Hermes
+hcl logout                 # отозвать активный лиз
+hcl trust --pin <pin>      # обновить пин/CA после tls renew --new-key, без нового enrollment
+hcl doctor
+hcl broker --install       # scheduled task / systemd --user
+hcl broker --uninstall
+hcl broker --foreground    # для отладки
+```
+
+`hcl trust --pin <pin>` обновляет `pin` и `ca.pem` в конфиге, проверяя новый отпечаток через
+`GET /v2/whoami`; клиентский токен и лизы не меняются. Нужен после `tls renew --new-key`.
+
+`status`:
+
+```
+server:  https://147.45.216.66:9443
+client:  hcl-win-prod-02 (01JEX...)
+lease:   active opencode, expires in 7h 58m
+broker:  running (pid 4242)
+```
+
+`status --json`:
+
+```json
+{"server":"https://...","client":{"label":"...","id":"..."},"lease":{"provider":"opencode","state":"active","expires_at":"..."},"broker":{"running":true,"pid":4242}}
+```
+
+### Контракт `hcl token`
+
+Единственный stdout — один JSON-объект и перевод строки:
+
+```json
+{"access_token":"hcl_l2_...","expires_in":28799,"provider":"opencode"}
+```
+
+Ни логов, ни предупреждений в stdout. Ошибки — в stderr. Брокер отвечает меньше чем за
+секунду, если лиз активен; в approval не ходит. Hermes вызывает `hcl token` через `key_cmd`
+с бюджетом 15 секунд, поэтому ожидание человека здесь недопустимо.
+
+### Контракт `hcl secrets`
+
+Один JSON-объект с direct-секретами из RAM брокера:
+
+```json
+{"DB_PASS":"...","SMTP_PASSWORD":"..."}
+```
+
+Если direct-секретов нет — `{}`. Если grant отсутствует или истёк — код 5; deny — 6;
+unanswered — 7. `--renew` инициирует новое одобрение. Значения никогда не пишутся на диск
+и не попадают в логи.
+
+## Коды возврата
+
+| Код | Значение |
+| --- | --- |
+| 0 | Успех |
+| 2 | Ошибка использования или конфига |
+| 3 | Клиент не enrolled / нет конфига |
+| 4 | Сервер недоступен, сеть, таймаут |
+| 5 | Нет активного лиза (pending, истёк, не запрашивался) |
+| 6 | Одобрение отклонено (`denied`) |
+| 7 | Окно закрылось без ответа (`unanswered`) |
+| 8 | TLS: пин, сертификат, hostname |
+| 9 | Токен недействителен или клиент отключён |
+| 10 | Брокер недоступен или внутренняя ошибка |
+
+Коды 5/6/7 различаются, чтобы плагин и человек понимали, что делать: `renew`, ждать
+сообщение или разбираться с доступом.
+
+## Установка
+
+### Сервер
+
+```bash
+BASE=https://github.com/WendyH/hermes-crypto-lock/releases/latest/download
+curl -fsSL "$BASE/install.sh" | sudo bash
+```
+
+Скрипт: определяет arch, скачивает релиз, проверяет SHA256 и подпись minisign встроенным
+публичным ключом, ставит `/usr/local/bin/hcl`, создаёт пользователя `hcl`, каталоги
+`/etc/hcl` и `/var/lib/hcl`, запускает `hcl server setup`, ставит и стартует
+`hcl.service`. Неинтерактивный вариант:
+
+```bash
+curl -fsSL "$BASE/install.sh" | sudo HCL_URL=https://... HCL_TELEGRAM_BOT_TOKEN=... \
+  HCL_CHAT_ID=... HCL_APPROVERS=111 bash
+```
+
+Юнит:
+
+```ini
+[Service]
+User=hcl
+EnvironmentFile=/etc/hcl/secrets.env
+ExecStart=/usr/local/bin/hcl server serve
+Restart=on-failure
+```
+
+### Windows-клиент
+
+```powershell
+$base = "https://github.com/WendyH/hermes-crypto-lock/releases/latest/download"
+$i = "$env:TEMP\hcl-install.ps1"
+irm "$base/install.ps1" -OutFile $i
+& $i -Join 'hcl://join/eyJ2IjoyLCJ1Ijoi...'
+```
+
+Без администратора: бинарь в `%LOCALAPPDATA%\HCL\hcl.exe`, конфиг рядом, задача
+`HCL Broker` на вход пользователя, плагин Hermes в `%LOCALAPPDATA%\hermes\plugins\hcl`.
+Флаги: `-Login <url> -Pin <pin>`, `-NoHermes`, `-System` (Program Files + системная задача),
+`-Version 2.0.0`, `-Uninstall`.
+
+Установщик проверяет SHA256, пишет ACL «только владелец + SYSTEM», регистрирует задачу,
+запускает брокер и просит одно одобрение в Telegram.
+
+### Linux-клиент
+
+```bash
+BASE=https://github.com/WendyH/hermes-crypto-lock/releases/latest/download
+curl -fsSL "$BASE/install.sh" | bash -s -- --join 'hcl://join/...'
+```
+
+Ставит `~/.local/bin/hcl`, конфиг `~/.config/hcl/client.toml`, systemd user unit
+`hcl-broker.service`, включает linger только по явному `--linger`.
+
+## Интеграция с Hermes
+
+Установщик пишет провайдеру:
+
+```yaml
+base_url: https://147.45.216.66:9443/proxy/opencode/v1
+key_cmd: "hcl token"
+ssl_ca_cert: C:\Users\<user>\AppData\Local\HCL\ca.pem
+```
+
+Установщик подставляет абсолютный путь к бинарю (`C:\Users\<user>\AppData\Local\HCL\hcl.exe
+token`), потому что гейтвей Hermes не наследует PATH пользователя. Вручную `key_cmd` можно
+оставить как `hcl token`, если бинарь в PATH.
+
+Плагин на каждое сообщение пользователя вызывает `hcl activity` (fail-open, таймаут 2 с,
+секретов не читает). `hcl status --json` используется для health-индикатора. После установки
+плагина гейтвей Hermes перезапускается один раз.
+
+## Совместимость
+
+Версия CLI и сервера должна совпадать по мажору. `hcl --version` печатает
+`hcl 2.0.0 (api v2)`. Клиент с другой мажорной версией получает `426 upgrade_required` на
+любом `/v2`-запросе — это единственная проверка совместимости, которая остаётся.

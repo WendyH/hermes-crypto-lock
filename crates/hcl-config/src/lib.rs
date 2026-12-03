@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod v2;
+
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::net::SocketAddr;
@@ -16,8 +18,8 @@ use hcl_core::ids::ClientId;
 use hcl_core::token::TokenHash;
 use hcl_core::vault::decrypt_vault;
 use ipnet::IpNet;
-use secrecy::SecretString;
-use serde::Deserialize;
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub const DEFAULT_SERVER_CONFIG_LINUX: &str = "/etc/hermes-crypto-lock/server.yaml";
@@ -41,6 +43,10 @@ pub enum ConfigError {
         path: PathBuf,
         source: serde_yaml::Error,
     },
+    #[error("cannot parse {path}: {message}")]
+    ParseToml { path: PathBuf, message: String },
+    #[error("cannot serialize {path}: {message}")]
+    Serialize { path: PathBuf, message: String },
     #[error("invalid configuration:\n{0}")]
     Invalid(ConfigErrors),
 }
@@ -91,7 +97,7 @@ impl ConfigErrors {
 // Server configuration
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     pub version: u16,
@@ -101,6 +107,7 @@ pub struct ServerConfig {
     pub metrics_bind: Option<SocketAddr>,
     pub tls: TlsConfig,
     #[serde(default)]
+    #[serde(serialize_with = "serialize_secret_opt")]
     pub telegram_shared_bot_token: Option<SecretString>,
     #[serde(default)]
     pub limits: LimitsConfig,
@@ -128,7 +135,7 @@ impl fmt::Debug for ServerConfig {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TlsConfig {
     pub cert_path: PathBuf,
@@ -147,7 +154,7 @@ impl fmt::Debug for TlsConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TlsVersion {
     Tls12,
@@ -163,7 +170,7 @@ impl TlsVersion {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientProfile {
     pub client_id: ClientId,
@@ -212,7 +219,7 @@ impl fmt::Debug for ClientProfile {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamRoute {
     /// Base HTTPS URL of the target API (for example `https://api.openai.com`).
@@ -242,7 +249,7 @@ impl fmt::Debug for UpstreamRoute {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum TelegramRouting {
     Shared {
@@ -251,6 +258,7 @@ pub enum TelegramRouting {
         message_thread_id: Option<i32>,
     },
     Dedicated {
+        #[serde(serialize_with = "serialize_secret")]
         bot_token: SecretString,
         chat_id: i64,
         #[serde(default)]
@@ -314,7 +322,7 @@ impl fmt::Debug for TelegramRouting {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LimitsConfig {
     #[serde(default = "default_init_per_client")]
@@ -342,11 +350,12 @@ impl Default for LimitsConfig {
 // Client configuration
 // ---------------------------------------------------------------------------
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientConfig {
     pub server_url: Url,
     pub client_id: ClientId,
+    #[serde(serialize_with = "serialize_secret")]
     pub auth_token: SecretString,
     pub tls: ClientTlsConfig,
     #[serde(default = "default_timeout_ms")]
@@ -360,7 +369,7 @@ pub struct ClientConfig {
 }
 
 /// Local IPC endpoint of `vault-client --broker` and its refresh policy.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrokerConfig {
     /// Named pipe (`\\.\pipe\hcl-<client_id>`) on Windows, socket path on POSIX.
@@ -409,7 +418,7 @@ impl fmt::Debug for ClientConfig {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientTlsConfig {
     #[serde(default = "default_true")]
@@ -466,7 +475,13 @@ impl<'de> Deserialize<'de> for SpkiPin {
     }
 }
 
-#[derive(Debug, Deserialize)]
+impl Serialize for SpkiPin {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&base64url::encode(&self.0))
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogConfig {
     #[serde(default = "default_log_level")]
@@ -488,6 +503,23 @@ impl Default for LogConfig {
 // ---------------------------------------------------------------------------
 // Defaults
 // ---------------------------------------------------------------------------
+
+fn serialize_secret<S: serde::Serializer>(
+    value: &SecretString,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(value.expose_secret())
+}
+
+fn serialize_secret_opt<S: serde::Serializer>(
+    value: &Option<SecretString>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(value) => serializer.serialize_some(value.expose_secret()),
+        None => serializer.serialize_none(),
+    }
+}
 
 fn default_true() -> bool {
     true
@@ -567,9 +599,7 @@ impl ServerConfig {
         if self.public_base_url.host_str().is_none() {
             errors.push("public_base_url", "must contain a host");
         }
-        if self.clients.is_empty() {
-            errors.push("clients", "at least one client profile is required");
-        }
+        // Version 2 servers may start before the first client is enrolled.
 
         let mut ids = HashSet::new();
         let mut vault_paths = HashSet::new();

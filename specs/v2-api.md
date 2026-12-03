@@ -1,0 +1,292 @@
+---
+id: hcl-v2-api
+type: module-design
+title: "API 2.0: enrollment, лизы, proxy и состояния"
+status: draft
+parent: hcl-v2-overview
+depends-on: [hcl-v2-overview, hcl-crypto-protocol]
+tags: [v2, api, enrollment, leases, proxy]
+---
+
+# API 2.0
+
+База: `https://<server>/v2`. Тело и ответы — JSON UTF-8, кроме проксируемого трафика.
+Время — UTC ISO-8601; длительности — секунды. Ошибки — единый конверт:
+
+```json
+{"error": {"code": "lease_denied", "message": "approval was denied; run 'hcl renew' to ask again"}}
+```
+
+Клиент аутентифицируется токеном `Authorization: Bearer <client-token>`. Токен однозначно
+определяет клиента; `client_id` в запросах нет. Прокси принимает lease-токен `hcl_l2_...`
+тем же заголовком (формат совместим с провайдерами, ожидающими Bearer).
+
+## Enrollment
+
+### A. Join URI
+
+Сервер заранее создаёт pending enrollment и одноразовый секрет:
+
+```bash
+hcl server client add hcl-win-prod-02 --expires 15m
+# stdout: hcl://join/eyJ2IjoyLCJ1IjoiaHR0cHM6...
+```
+
+URI содержит base64url(JSON):
+
+```json
+{"v":2,"u":"https://147.45.216.66:9443","s":"<32 bytes base64url>","p":"<pin>","r":["opencode"],"e":"2026-12-03T20:15:00Z"}
+```
+
+`POST /v2/enroll/join`
+
+```json
+{"secret": "<из URI>"}
+```
+
+Ответ `200`:
+
+```json
+{
+  "token": "hcl_c2_...",
+  "client": {"id": "01JEX9M1T4R6W8Y0A2C4E6G8J0", "label": "hcl-win-prod-02"},
+  "providers": ["opencode"],
+  "pin": "pNAoJFd-PhKPAQDnGbFbN7UueLvij8T9FpRqsqWmL24",
+  "ca_pem": "-----BEGIN CERTIFICATE-----\n...",
+  "server_time": "2026-12-03T20:00:00Z"
+}
+```
+
+Секрет гасится атомарно при первом успешном запросе. Повтор, истечение и неизвестный секрет
+дают одинаковый `401 invalid_enrollment` — оракула нет. `ca_pem` отдаётся только для
+`tls.mode = auto|files`; при `acme` поле отсутствует. Клиент обязан проверить, что `pin` в
+ответе совпадает с пином из URI, и только затем записывать конфиг.
+
+### C. Device login
+
+```bash
+hcl login https://147.45.216.66:9443 --pin pNAo...
+```
+
+`POST /v2/enroll/start`
+
+```json
+{"label": "hcl-win-prod-02", "hostname": "DESKTOP-ABC", "os": "windows", "arch": "x86_64"}
+```
+
+`label` необязателен; по умолчанию — нормализованный hostname. Ответ `201`:
+
+```json
+{"enrollment_id": "01JEXA...", "code": "7F3K2M", "expires_at": "2026-12-03T20:10:00Z", "poll_after_ms": 2000}
+```
+
+Сервер отправляет в Telegram заявку с тем же кодом и кнопками. Клиент печатает код и
+опрашивает `GET /v2/enroll/{id}` каждые `poll_after_ms`.
+
+`GET /v2/enroll/{id}`:
+
+```json
+{"status": "pending", "expires_at": "2026-12-03T20:10:00Z"}
+```
+
+После одобрения — тот же payload, что у join, плюс `status: "approved"`. Токен отдаётся
+ровно один раз; повторный poll — `410 enrollment_used`. Отказ — `{"status":"denied"}`,
+истечение — `{"status":"expired"}`.
+
+`DELETE /v2/enroll/{id}` отменяет заявку; идемпотентно.
+
+Ограничения: `enroll_starts_per_minute_per_ip` (5), не более 3 pending на IP, TTL 10 минут.
+Код — 6 символов Crockford base32 без `I/L/O/U`, регистронезависим.
+
+## Лизы
+
+`POST /v2/leases`
+
+```json
+{"provider": "opencode", "purpose": "Hermes agent"}
+```
+
+Поведение идемпотентно: если у клиента уже есть лиз на этого провайдера, возвращается он.
+
+- `200` — активный лиз:
+
+```json
+{"lease_id":"01JEXB...","state":"active","provider":"opencode","lease_token":"hcl_l2_...","expires_at":"2026-12-04T04:00:00Z"}
+```
+
+- `202` — создан `pending`, в Telegram ушёл запрос:
+
+```json
+{"lease_id":"01JEXB...","state":"pending","provider":"opencode","expires_at":"2026-12-03T20:02:00Z"}
+```
+
+- `409 session_already_pending` — уже есть pending на другого провайдера (глобально
+  `max_pending = 1`).
+- `403 lease_denied` — предыдущий запрос отклонён; нужен `renew`.
+- `409 lease_unanswered` — окно закрылось без ответа; нужен `renew` или сигнал активности.
+- `403 route_not_allowed` — провайдер не разрешён клиенту.
+
+`GET /v2/leases/{id}` — состояние и `lease_token`, только когда `active`.
+`GET /v2/leases/current?provider=opencode` — последний лиз или `404 lease_not_found`.
+`POST /v2/leases/{id}/renew` — новый запрос одобрения; допустим из `active`, `denied`,
+`unanswered`, `expired`, `revoked`; из `pending` — no-op `202`. Это единственный способ снять
+липкий deny. Для `active` одобрение заменяет текущий лиз атомарно; отказ оставляет старый лиз
+до его собственного `expires_at`, но помечает клиента `denied` для будущих запросов.
+`POST /v2/leases/{id}/activity` — сигнал «в чате агента появилось сообщение». Если состояние
+`unanswered` или `expired` и `renewal = on_activity`, переводит в `pending` и отправляет одно
+новое сообщение. На `denied`, `active`, `pending`, `revoked` не влияет; всегда возвращает
+`{"state": "..."}`.
+`POST /v2/leases/{id}/revoke` — идемпотентно переводит `active` в `revoked`.
+`GET /v2/whoami` — `{"client": {...}, "providers": [...], "lease": {...}|null}`.
+`GET /v2/health` — `{"status":"ok","version":"2.0.0"}`; без аутентификации и без деталей.
+
+### Состояния
+
+```
+(нет) ──POST──► pending ──approve──► active ──ttl──► expired
+                  │  │                  │
+                  │  └──deny──► denied  └──revoke──► revoked
+                  └──timeout──► unanswered
+denied      ──renew──────────────► pending
+unanswered  ──renew | activity───► pending
+expired     ──renew | activity───► pending
+revoked     ──renew──────────────► pending
+```
+
+Инварианты:
+
+- окно одобрения — `session_ttl` (по умолчанию 2 минуты); по истечении — `unanswered`,
+  автоматических повторов по таймеру нет;
+- deny липкий: снимается только `renew`, не активностью и не перезапуском брокера;
+- `max_pending = 1` на клиента, независимо от провайдера;
+- лиз привязан к клиенту, провайдеру, IP одобрения (при `ip_binding = true`) и сроку;
+- клиентский токен хранится на сервере только хешем; lease-токен живёт в памяти сервера на
+  время лиза и возвращается владельцу по `GET`, чтобы брокер пережил собственный перезапуск.
+  На диск lease-токен не попадает никогда.
+
+### Telegram
+
+Заявка на enrollment:
+
+```
+🖥 New device
+label: hcl-win-prod-02
+host: DESKTOP-ABC (5.182.27.183)
+code: 7F3K2M
+[Approve] [Deny]
+```
+
+Заявка на лиз:
+
+```
+🔐 Lease request
+client: hcl-win-prod-02
+provider: opencode
+purpose: Hermes agent
+ip: 5.182.27.183
+ttl: 8h
+[Approve] [Deny]
+```
+
+После Approve сообщение редактируется: `✅ Active until 2026-12-04 04:00 UTC` + кнопка
+`Revoke`. После Deny: `⛔ Denied`. По таймауту: `⌛ Not confirmed in time — access not granted.`
+
+Callback data: `e:<enrollment_id>:a|d` и `l:<lease_id>:a|d|r`. Обрабатываются только из
+ожидаемого чата, треда и от approver'а из конфига; остальные молча игнорируются.
+
+## Direct secrets
+
+Прокси-секреты клиенту не выдаются. Direct-секреты (пароли БД и т.п.) — отдельный поток: они
+расшифровываются на клиенте, поэтому сохраняют отдельное одобрение и X25519-конверт.
+
+`POST /v2/secrets/request`
+
+```json
+{"public_key": "<base64url X25519>"}
+```
+
+- `204` — у клиента нет direct-секретов; Telegram не тревожится.
+- `202` — создан grant:
+
+```json
+{"grant_id":"01J...","server_public_key":"...","kdf_salt":"...","expires_at":"..."}
+```
+
+Telegram: `🔑 Direct secrets: hcl-win-prod-01, 2 names [Approve] [Deny]`. Показываются имена,
+не значения. Окно — `session_ttl`; молчание = `unanswered`, автоматических повторов нет.
+- `409 grant_pending` — уже есть ожидающий grant.
+- `403 grant_denied` — предыдущий отклонён; снимается `hcl secrets --renew` или рестартом
+  брокера. В отличие от лиза, deny здесь не липкий навсегда: без секретов агент не работает.
+
+`GET /v2/secrets/{grant_id}` — после Approve отдаёт конверт один раз:
+
+```json
+{"envelope":"<base64url HCL1>","expires_at":"..."}
+```
+
+`POST /v2/secrets/{grant_id}/ack` — `204`, конверт удаляется. Повторный `GET` — `410 grant_used`.
+Конверт — существующий HCL1 (X25519 + HKDF + AES-256-GCM); AAD связывает ULID клиента,
+`grant_id`, `pk_c`, `pk_s`, `kdf_salt`. Сервер зануляет plaintext после запечатывания. Клиент
+расшифровывает, зануляет конверт и держит значения в RAM брокера `secrets_ttl` (по умолчанию
+8h). По истечении — новый grant и новое одобрение; по молчанию — без повторов.
+
+## Proxy
+
+`ANY /proxy/{provider}/{path}`
+
+Аутентификация — lease-токен:
+
+```
+Authorization: Bearer hcl_l2_...
+```
+
+Проверки по порядку:
+
+1. Провайдер существует и разрешён клиенту лизы.
+2. Лиз `active`, не истёк, не отозван; клиент `enabled`.
+3. При `ip_binding` peer IP совпадает с IP одобрения — иначе `403 lease_ip_mismatch`.
+4. Метод входит в `methods` провайдера.
+5. `path` начинается с `path_prefix` — иначе `403 route_not_allowed`.
+
+Затем сервер удаляет `Authorization`, `X-HCL-Lease`, `Host` и hop-by-hop заголовки,
+подставляет `header: format` с секретом провайдера и проксирует запрос на
+`upstream + path`, сохраняя query, тело и потоковый ответ. Редиректы не преследуются —
+3xx возвращается клиенту. Таймаут — `proxy_timeout` (10 минут), чтобы не рвать SSE.
+
+Секрет провайдера не попадает ни в лиз, ни в ответ, ни в лог. Логируются метод, провайдер,
+статус, байты, длительность и lease id.
+
+## Ошибки
+
+| HTTP | Код | Когда |
+| --- | --- | --- |
+| 400 | `invalid_request` | Битое тело, неизвестный провайдер в запросе |
+| 401 | `invalid_credentials` | Неизвестный, отозванный или просроченный клиентский токен |
+| 401 | `invalid_enrollment` | Join-секрет неизвестен, использован или просрочен |
+| 403 | `client_disabled` | `enabled = false` |
+| 403 | `grant_denied` | Запрос direct-секретов отклонён |
+| 403 | `lease_denied` | Предыдущий запрос отклонён, нужен `renew` |
+| 403 | `lease_ip_mismatch` | IP не совпадает с IP одобрения |
+| 403 | `route_not_allowed` | Провайдер или путь запрещён |
+| 404 | `grant_not_found` | Нет grant на direct-секреты |
+| 404 | `lease_not_found` | Нет лиза с таким id |
+| 409 | `grant_pending` | Уже есть ожидающий grant |
+| 409 | `lease_unanswered` | Окно закрылось, нужен `renew`/activity |
+| 409 | `session_already_pending` | Уже есть pending на другого провайдера |
+| 410 | `enrollment_expired` | Poll логина: заявка истекла |
+| 410 | `enrollment_used` | Poll логина: токен уже выдан |
+| 410 | `grant_expired` | Grant истёк |
+| 410 | `grant_used` | Конверт уже выдан и погашен |
+| 410 | `lease_expired_or_revoked` | Лиз истёк или отозван |
+| 426 | `upgrade_required` | Мажорная версия клиента не совпадает с сервером |
+| 429 | `rate_limited` | Превышен лимит; есть `Retry-After` |
+| 500 | `internal_error` | Внутренняя ошибка; без деталей наружу |
+| 503 | `approval_channel_unavailable` | Telegram недоступен; `Retry-After` |
+
+## Транспорт и лимиты
+
+TLS 1.3, HTTP/1.1 и HTTP/2. Потоковые ответы (SSE, chunked) не буферизуются. Заголовки
+ограничены 64 KiB; тело — потоковое. Лимиты: 10 созданных лизов в минуту на клиента,
+300 запросов в минуту на лиз. Превышение — `429` с `Retry-After`.
+
+`/v1`, `/api/v1` и старые пути возвращают `404`; совместимости нет.
