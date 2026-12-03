@@ -23,19 +23,19 @@ tags: [v2, api, enrollment, leases, proxy]
 
 ## Enrollment
 
-### A. Join URI
+### A. Join code
 
-Сервер заранее создаёт pending enrollment и одноразовый секрет:
+Сервер создаёт профиль и vault сразу, а с `--pending` печатает одноразовый код:
 
 ```bash
-hcl server client add hcl-win-prod-02 --expires 15m
-# stdout: hcl://join/eyJ2IjoyLCJ1IjoiaHR0cHM6...
+hcl server client add hcl-win-prod-02 --expires 15m --pending
+# stdout: hcl://enroll/eyJ2Ij...
 ```
 
 URI содержит base64url(JSON):
 
 ```json
-{"v":2,"u":"https://147.45.216.66:9443","s":"<32 bytes base64url>","p":"<pin>","r":["opencode"],"e":"2026-12-03T20:15:00Z"}
+{"v":2,"u":"https://147.45.216.66:9443","id":"hcl-win-prod-02","s":"<32 bytes base64url>","p":"<pin>","ca":"<PEM base64>","e":"2026-12-03T20:15:00Z"}
 ```
 
 `POST /v2/enroll/join`
@@ -48,19 +48,19 @@ URI содержит base64url(JSON):
 
 ```json
 {
-  "token": "hcl_c2_...",
-  "client": {"id": "01JEX9M1T4R6W8Y0A2C4E6G8J0", "label": "hcl-win-prod-02"},
-  "providers": ["opencode"],
-  "pin": "pNAoJFd-PhKPAQDnGbFbN7UueLvij8T9FpRqsqWmL24",
-  "ca_pem": "-----BEGIN CERTIFICATE-----\n...",
-  "server_time": "2026-12-03T20:00:00Z"
+  "client_id": "hcl-win-prod-02",
+  "token": "hcl_v1_...",
+  "client": {"id": "hcl-win-prod-02", "label": "hcl-win-prod-02"}
 }
 ```
 
-Секрет гасится атомарно при первом успешном запросе. Повтор, истечение и неизвестный секрет
-дают одинаковый `401 invalid_enrollment` — оракула нет. `ca_pem` отдаётся только для
-`tls.mode = auto|files`; при `acme` поле отсутствует. Клиент обязан проверить, что `pin` в
-ответе совпадает с пином из URI, и только затем записывать конфиг.
+Секрет гасится атомарно при первом успешном запросе: файл vault переименовывается до
+расшифровки, поэтому параллельный повтор проигрывает. Неизвестный или уже использованный
+секрет — `401 invalid_enrollment`; истёкший — `410 enrollment_expired`. Токен не покидает
+сервер до погашения: он лежит в `state/enroll/<sha256(secret)>.vault`, запечатанный мастер-ключом.
+
+`hcl join` сам проверяет пин и CA из URI; ответ не может подменить сервер, потому что TLS
+клиента принимает только этот SPKI. `ca` в URI есть всегда (self-signed режим).
 
 ### C. Device login
 

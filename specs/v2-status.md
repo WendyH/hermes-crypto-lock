@@ -25,13 +25,13 @@ tags: [v2, status]
 | Запуск | `hcl server serve` | поднимает сервер в процессе `hcl`; отдельный `hcl-server` не нужен |
 | Провайдеры | `hcl server provider add/ls/rm` | глобальные провайдеры, без правки TOML руками |
 | Секреты | `hcl server secret set/ls/rm` | шаблонный vault `providers-template` + раскладка во все клиентские vault'ы; `direct` — только с `--client` |
-| Клиенты | `hcl server client add/ls/rm/disable/enable/allow/rotate` | слаг-id, токен, vault, join-URI, CIDR allowlist |
+| Клиенты | `hcl server client add/ls/rm/disable/enable/allow/rotate` | слаг-id, токен, vault, join-URI, `--pending` одноразовый код, CIDR allowlist |
 | TLS | `hcl server tls show/renew` | самоподписанный сертификат, продление тем же ключом (пин стабилен) или `--new-key` |
 | Диагностика | `hcl server doctor`, `hcl server config show/validate` | конфиг, мастер-ключ, vault'ы, сертификат, пин |
-| Онбординг клиента | `hcl join` | join-URI → `client.toml`, `ca.pem`, `client.yaml`; проверка пина/CA |
+| Онбординг клиента | `hcl join` | `hcl://enroll/…` (одноразовый, через `/v2/enroll/join`) или `hcl://join/…` → `client.toml`, `ca.pem`, `client.yaml`; проверка пина/CA |
 | Клиент | `hcl status/token/secrets/renew/activity/trust/logout/doctor` | вызывают клиентскую библиотеку в процессе `hcl`; `hcl token` соблюдает контракт `key_cmd` |
 | Брокер | `hcl broker`, `--install`, `--uninstall` | в процессе `hcl`; автозапуск (schtasks на Windows, systemd user unit на Linux) |
-| Тесты | `crates/hcl/tests/cli.rs` | setup → provider → secret → client add → join → validate → doctor, плюс отказ битого URI |
+| Тесты | `crates/hcl/tests/cli.rs`, `vault-server/tests/api_flow.rs` | setup → provider → secret → client add → join → validate → doctor; одноразовое погашение enroll-кода |
 
 `hcl-server` и `vault-client` остаются в дереве как тонкие обёртки над теми же
 библиотеками для старых установок; `hcl` их не запускает.
@@ -41,14 +41,15 @@ tags: [v2, status]
 
 ## Отличия от целевых спек
 
-1. **Нет `/v2` API.** Клиент и сервер общаются по существующему `/api/v1`.
-2. **Нет `hcl login`.** Устройство получает join-URI от админа
-   (`hcl server client add`). URI содержит долгоживущий токен и CA; срок 15 минут
-   проверяется только на клиенте, одноразовость не обеспечена. `hcl login` возвращает
-   понятную ошибку.
+1. **`/v2` только частично.** Есть `POST /v2/enroll/join` (одноразовый код). API сессий,
+   лиз и секретов остаётся `/api/v1`.
+2. **Нет `hcl login`.** Устройство получает код от админа (`client add --pending`).
+   С `--pending` URI содержит одноразовый секрет; без него — долгоживущий токен.
+   Срок проверяется клиентом и сервером; `hcl login` возвращает понятную ошибку.
+   Профиль создаётся в `client add`, а не в момент погашения кода.
 3. **ID клиентов — слаги** (`hcl-win-prod-01`), а не ULID. Переименование клиента
    меняет только `label`; `client rename` пока нет.
-4. **`hcl status` требует запущенного брокера**: `vault-client --token` ходит через IPC,
+4. **`hcl status` требует запущенного брокера**: `hcl token` ходит через IPC,
    отдельного lease-status режима нет.
 5. **TLS только self-signed.** `mode=auto` не делает ACME; после `tls renew --new-key`
    клиентам нужны `hcl trust --pin … --ca <cert.pem>` и перезапуск брокера.
@@ -62,8 +63,8 @@ tags: [v2, status]
 
 ## Следующий этап
 
-1. Добавить `/v2/enroll` с одноразовым секретом и `hcl login` с одобрением в Telegram;
-   токен создаётся на сервере, join-URI перестаёт его содержать.
+1. Добавить `hcl login` с `POST /v2/enroll/start` и одобрением в Telegram; профиль
+   создавать при одобрении, а не в `client add`.
 2. Перевести клиента на `/v2/leases` и `/v2/secrets`, оставив v1 только для прокси.
 3. Обновить установщики и релизный пайплайн под один `hcl`.
 4. ACME (`mode=acme`) и `hcl server tls renew` без рестарта (graceful reload).

@@ -2,10 +2,12 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use base64::Engine;
 use clap::Args;
-use hcl_config::v2::{decode_join, ClientFile};
+use hcl_config::v2::{decode_enroll, decode_join, ClientFile, EnrollPayload};
+use hcl_config::{ClientTlsConfig, SpkiPin};
 use serde::Serialize;
 
 use crate::util::{self, client_config_path, msg, write_secret, write_yaml_secret, Result};
@@ -90,22 +92,28 @@ pub fn join(explicit: Option<PathBuf>, args: JoinArgs) -> Result<i32> {
             line.trim().to_string()
         }
     };
-    let payload = decode_join(uri.trim()).map_err(msg)?;
-
+    let uri = uri.trim().to_string();
     let ca_path = config_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("ca.pem");
-    let ca = base64::engine::general_purpose::STANDARD
-        .decode(payload.ca.as_bytes())
-        .map_err(|e| msg(format!("join URI certificate: {e}")))?;
-    write_secret(&ca_path, &ca)?;
+
+    let (server, token, pin, client_id) = if uri.starts_with("hcl://enroll/") {
+        let payload = decode_enroll(&uri).map_err(msg)?;
+        write_ca(&payload.ca, &ca_path)?;
+        let token = redeem_enrollment(&payload, &ca_path)?;
+        (payload.u, token, payload.p, payload.id)
+    } else {
+        let payload = decode_join(&uri).map_err(msg)?;
+        write_ca(&payload.ca, &ca_path)?;
+        (payload.u, payload.t, payload.p, payload.id)
+    };
 
     let file = ClientFile {
-        server: payload.u,
-        token: payload.t,
-        pin: Some(payload.p),
-        client_id: Some(payload.id.clone()),
+        server,
+        token,
+        pin: Some(pin),
+        client_id: Some(client_id.clone()),
         provider: None,
     };
     file.save(&config_path)?;
@@ -119,13 +127,13 @@ pub fn join(explicit: Option<PathBuf>, args: JoinArgs) -> Result<i32> {
 
     if args.json {
         util::json(&serde_json::json!({
-            "client_id": payload.id,
+            "client_id": client_id,
             "server": file.server,
             "config": config_path.display().to_string(),
             "broker_started": args.start,
         }))?;
     } else {
-        println!("Joined as `{}`.", payload.id);
+        println!("Joined as `{client_id}`.");
         println!("  server: {} (pinned)", file.server);
         println!("  config: {}", config_path.display());
         println!("  ca:     {}", ca_path.display());
@@ -136,6 +144,68 @@ pub fn join(explicit: Option<PathBuf>, args: JoinArgs) -> Result<i32> {
         println!("  hcl token               # Hermes key_cmd");
     }
     Ok(0)
+}
+
+fn write_ca(ca_b64: &str, path: &Path) -> Result<()> {
+    let ca = base64::engine::general_purpose::STANDARD
+        .decode(ca_b64.as_bytes())
+        .map_err(|e| msg(format!("enrollment certificate: {e}")))?;
+    write_secret(path, &ca)
+}
+
+/// Exchanges the one-time secret for the client token. TLS is pinned exactly
+/// like the normal API client: a wrong server or a MITM cannot answer.
+fn redeem_enrollment(payload: &EnrollPayload, ca_path: &Path) -> Result<String> {
+    let tls = ClientTlsConfig {
+        verify_platform_roots: false,
+        pin_sha256: vec![SpkiPin::parse(&payload.p).map_err(msg)?],
+        ca_file: Some(ca_path.to_path_buf()),
+    };
+    let tls = vault_client::tls::build(&tls).map_err(|e| msg(e.to_string()))?;
+    let url = format!("{}/v2/enroll/join", payload.u.trim_end_matches('/'));
+    let secret = payload.s.clone();
+    let expected_id = payload.id.clone();
+    runtime()?.block_on(async move {
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| msg(format!("cannot build the HTTP client: {e}")))?;
+        let response = client
+            .post(&url)
+            .json(&serde_json::json!({ "secret": secret }))
+            .send()
+            .await
+            .map_err(|e| msg(format!("cannot reach the server: {e}")))?;
+        let status = response.status();
+        let body: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|e| msg(format!("invalid server response: {e}")))?;
+        if !status.is_success() {
+            let code = body
+                .pointer("/error/code")
+                .and_then(|value| value.as_str())
+                .unwrap_or("enrollment_failed");
+            let message = body
+                .pointer("/error/message")
+                .and_then(|value| value.as_str())
+                .unwrap_or("no detail");
+            return Err(msg(format!("enrollment failed ({code}): {message}")));
+        }
+        let token = body
+            .get("token")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| msg("server response has no token"))?;
+        let client_id = body
+            .get("client_id")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        if client_id != expected_id {
+            return Err(msg("server returned a different client id"));
+        }
+        Ok(token.to_string())
+    })
 }
 
 pub fn login(_explicit: Option<PathBuf>, args: LoginArgs) -> Result<i32> {

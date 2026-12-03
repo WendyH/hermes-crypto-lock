@@ -22,6 +22,7 @@ use hcl_core::token::{generate_auth_token, hash_auth_token, hash_lease_token, To
 use hcl_core::vault::{fresh_nonce, fresh_salt, seal_vault, write_atomic};
 use hcl_core::wire::{SessionInitResponse, SessionStatusResponse};
 use secrecy::{ExposeSecret, SecretString};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tower::ServiceExt;
 use url::Url;
@@ -602,4 +603,56 @@ async fn a_failing_approval_channel_degrades_to_503_and_releases_the_slot() {
     let (_sk_c, pk_c) = client_key();
     let (status, _) = call(&fixture, init_request(&fixture, &pk_c, &fixture.token)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn enrollment_secret_is_single_use() {
+    let fixture = fixture();
+    let secret = "A".repeat(43);
+    let key = hcl_core::base64url::encode(&Sha256::digest(secret.as_bytes()));
+    let dir = fixture.state.config_path.parent().unwrap().join("enroll");
+    std::fs::create_dir_all(&dir).unwrap();
+    let token = "hcl_v1_enroll_test";
+    let sealed = seal_vault(
+        &MASTER_KEY,
+        &fixture.client_id,
+        BTreeMap::from([("token".to_string(), token.to_string())]),
+        BTreeMap::new(),
+        1,
+        fresh_salt(),
+        fresh_nonce(),
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    write_atomic(&dir.join(format!("{key}.vault")), &sealed).unwrap();
+    let meta = serde_json::json!({
+        "client_id": fixture.client_id.as_str(),
+        "label": "test client",
+        "expires_at": chrono::Utc::now() + chrono::Duration::minutes(5),
+    });
+    std::fs::write(
+        dir.join(format!("{key}.json")),
+        serde_json::to_vec(&meta).unwrap(),
+    )
+    .unwrap();
+
+    let request = |secret: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/v2/enroll/join")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({ "secret": secret }).to_string(),
+            ))
+            .unwrap()
+    };
+
+    let (status, body) = call(&fixture, request(&secret)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["token"], token);
+    assert_eq!(body["client_id"], fixture.client_id.as_str());
+
+    let (status, body) = call(&fixture, request(&secret)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["code"], "invalid_enrollment");
 }

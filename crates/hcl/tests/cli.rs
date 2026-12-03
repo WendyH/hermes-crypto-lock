@@ -175,3 +175,99 @@ fn join_rejects_a_tampered_uri() {
     assert!(!output.status.success());
     assert!(!client.exists());
 }
+
+#[test]
+fn pending_client_prints_a_single_use_enrollment_code() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("config.toml");
+    let state = dir.path().join("state");
+    let config_arg = config.to_string_lossy().to_string();
+    let state_arg = state.to_string_lossy().to_string();
+
+    let output = run_stdin(
+        &[
+            "server",
+            "setup",
+            "--config",
+            &config_arg,
+            "--url",
+            "https://127.0.0.1:9443",
+            "--listen",
+            "127.0.0.1:9443",
+            "--state-dir",
+            &state_arg,
+            "--chat-id",
+            "111111111",
+            "--approvers",
+            "111111111",
+            "--telegram-token-stdin",
+        ],
+        "123456:fake-token\n",
+    );
+    assert!(output.status.success(), "setup failed");
+
+    for args in [
+        vec![
+            "server",
+            "provider",
+            "add",
+            "opencode",
+            "--upstream",
+            "https://api.opencode.ai",
+            "--secret",
+            "OPENCODE_GO_KEY",
+            "--config",
+            &config_arg,
+        ],
+        vec![
+            "server",
+            "secret",
+            "set",
+            "OPENCODE_GO_KEY",
+            "--stdin",
+            "--config",
+            &config_arg,
+        ],
+    ] {
+        let stdin = if args[1] == "secret" { "sk-test\n" } else { "" };
+        let output = run_stdin(&args, stdin);
+        assert!(output.status.success(), "{args:?} failed");
+    }
+
+    let output = Command::new(hcl())
+        .args([
+            "server",
+            "client",
+            "add",
+            "pending-test",
+            "--allow",
+            "127.0.0.1/32",
+            "--providers",
+            "opencode",
+            "--pending",
+            "--config",
+            &config_arg,
+            "--json",
+        ])
+        .output()
+        .expect("client add");
+    assert!(
+        output.status.success(),
+        "client add failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let body: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    let uri = body["enroll_uri"].as_str().expect("enroll_uri");
+    assert!(uri.starts_with("hcl://enroll/"));
+    assert!(!uri.contains("hcl_v1_"), "the token must not be in the URI");
+    assert_eq!(body["single_use"], true);
+    let payload = hcl_config::v2::decode_enroll(uri).expect("decode");
+    assert_eq!(payload.id, "pending-test");
+    assert!(payload.s.len() >= 32);
+
+    let entries: Vec<_> = std::fs::read_dir(state.join("enroll"))
+        .expect("enroll dir")
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(entries.len(), 2, "one sealed vault and one metadata file");
+}

@@ -275,6 +275,46 @@ pub fn decode_join(uri: &str) -> Result<JoinPayload, String> {
     Ok(payload)
 }
 
+/// A one-time enrollment code: same transport data as [`JoinPayload`], but it
+/// carries a short-lived secret instead of the long-lived client token. The
+/// server exchanges the secret for the token exactly once.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EnrollPayload {
+    pub v: u8,
+    pub u: String,
+    pub id: String,
+    /// One-time secret; 32 random bytes, base64url.
+    pub s: String,
+    pub p: String,
+    pub ca: String,
+    pub e: DateTime<Utc>,
+}
+
+pub fn encode_enroll(payload: &EnrollPayload) -> Result<String, String> {
+    let json = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
+    Ok(format!("hcl://enroll/{}", base64url::encode(&json)))
+}
+
+pub fn decode_enroll(uri: &str) -> Result<EnrollPayload, String> {
+    let raw = uri
+        .strip_prefix("hcl://enroll/")
+        .ok_or_else(|| "enrollment URI must start with hcl://enroll/".to_string())?;
+    let bytes =
+        base64url::decode(raw).map_err(|e| format!("enrollment URI is not base64url: {e}"))?;
+    let payload: EnrollPayload =
+        serde_json::from_slice(&bytes).map_err(|e| format!("enrollment URI payload: {e}"))?;
+    if payload.v != 2 {
+        return Err(format!("unsupported enrollment version {}", payload.v));
+    }
+    if payload.e < Utc::now() {
+        return Err("enrollment URI has expired".to_string());
+    }
+    if payload.s.len() < 32 {
+        return Err("enrollment secret is too short".to_string());
+    }
+    Ok(payload)
+}
+
 // ---------------------------------------------------------------------------
 // Loading and conversion
 // ---------------------------------------------------------------------------
@@ -692,6 +732,29 @@ token_hash = "blake3$7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126
         expired.e = Utc::now() - chrono::Duration::seconds(1);
         let uri = encode_join(&expired).unwrap();
         assert!(decode_join(&uri).unwrap_err().contains("expired"));
+    }
+
+    #[test]
+    fn enroll_uri_round_trips_and_rejects_expiry() {
+        let payload = EnrollPayload {
+            v: 2,
+            u: "https://147.45.216.66:9443".to_string(),
+            id: "hcl-win-prod-01".to_string(),
+            s: "A".repeat(43),
+            p: "pin".to_string(),
+            ca: "pem".to_string(),
+            e: Utc::now() + chrono::Duration::minutes(15),
+        };
+        let uri = encode_enroll(&payload).unwrap();
+        let decoded = decode_enroll(&uri).unwrap();
+        assert_eq!(decoded.id, payload.id);
+        assert_eq!(decoded.s, payload.s);
+        assert!(decode_join(&uri).is_err());
+
+        let mut expired = payload;
+        expired.e = Utc::now() - chrono::Duration::seconds(1);
+        let uri = encode_enroll(&expired).unwrap();
+        assert!(decode_enroll(&uri).unwrap_err().contains("expired"));
     }
 
     #[test]

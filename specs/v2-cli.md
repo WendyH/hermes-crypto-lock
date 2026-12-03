@@ -64,11 +64,11 @@ hcl server client rm hcl-win-prod-02
 hcl server client ls --pending             # ещё не погашенные join-коды
 ```
 
-`add` создаёт pending enrollment, резервирует ULID и label и печатает URI один раз; профиль
-и `token_hash` появляются в конфиге только после успешного `hcl join`. `--json` возвращает
-`{"enrollment":{"label":"...","expires_at":"..."},"uri":"hcl://..."}`. `ls` показывает label,
-ULID, allow, провайдеров и состояние. `rotate` инвалидирует старый токен сразу — клиент должен
-пройти join/login заново.
+`add` создаёт профиль и vault сразу. С `--pending` печатает одноразовый `hcl://enroll/...`:
+токен лежит в запечатанном `state/enroll/<sha256(secret)>.vault` и выдаётся ровно один раз
+через `POST /v2/enroll/join`. Без `--pending` печатает `hcl://join/...` с токеном внутри.
+`--json` возвращает `{"client_id":"...","enroll_uri"|"join_uri":"hcl://...","expires_at":"...","single_use":bool}`.
+`ls --pending` пока не реализован; просроченный pending-клиент удаляется через `client rm`.
 
 ### secret
 

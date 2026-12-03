@@ -23,6 +23,10 @@
 - **Один процесс.** `hcl server serve`, `hcl broker`, `hcl token` и остальные режимы
   работают внутри `hcl`; `hcl-server` и `vault-client` остались тонкими обёртками
   над теми же библиотеками для старых установок.
+- **Одноразовый код enrollment.** `hcl server client add --pending` печатает
+  `hcl://enroll/…`; токен запечатан мастер-ключом в `state/enroll/` и выдаётся ровно
+  один раз через `POST /v2/enroll/join`. Повтор — `401 invalid_enrollment`, истечение —
+  `410 enrollment_expired`. `hcl join` понимает оба вида URI.
 - **Брокер**: `hcl broker` + `--install/--uninstall` (schtasks / systemd user unit).
 - Интеграционные тесты `crates/hcl/tests/cli.rs`.
 

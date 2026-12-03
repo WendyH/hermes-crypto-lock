@@ -7,14 +7,16 @@ use base64::Engine;
 use chrono::{Duration, Utc};
 use clap::{Args, Subcommand};
 use hcl_config::v2::{
-    encode_join, parse_seconds, AllowSpec, ClientSection, DefaultsSection, JoinPayload,
-    LimitsSection, ProviderSection, ServerFile, ServerSection, TelegramSection, TlsSection,
+    encode_enroll, encode_join, parse_seconds, AllowSpec, ClientSection, DefaultsSection,
+    EnrollPayload, JoinPayload, LimitsSection, ProviderSection, ServerFile, ServerSection,
+    TelegramSection, TlsSection,
 };
 use hcl_core::ids::ClientId;
 use hcl_core::token::{generate_auth_token, hash_auth_token, TokenHash};
 use hcl_core::vault::{decrypt_vault, fresh_nonce, fresh_salt, seal_vault, write_atomic};
 use ipnet::IpNet;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::util::{
     self, cert_expiry, generate_cert, host_from_url, key_from_pem, master_key_path, msg,
@@ -106,6 +108,10 @@ pub struct ClientAddArgs {
     pub providers: Vec<String>,
     #[arg(long, default_value = "15m")]
     pub expires: String,
+    /// Print a single-use `hcl://enroll/…` code instead of a join URI with the
+    /// token. The server releases the token once, on the first redemption.
+    #[arg(long)]
+    pub pending: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -531,13 +537,24 @@ fn client_add(config_path: &Path, file: &mut ServerFile, args: ClientAddArgs) ->
     regenerate(Some(config_path), file)?;
 
     let expires = parse_seconds(&args.expires).map_err(msg)?;
-    let uri = join_uri(file, &id, &token, expires)?;
+    let uri = if args.pending {
+        pending_uri(file, &client_id, &id, &token, expires, &master)?
+    } else {
+        join_uri(file, &id, &token, expires)?
+    };
+    let expires_at = (Utc::now() + Duration::seconds(expires as i64)).to_rfc3339();
     if args.json {
-        util::json(&serde_json::json!({
-            "client_id": id,
-            "join_uri": uri,
-            "expires_at": (Utc::now() + Duration::seconds(expires as i64)).to_rfc3339(),
-        }))?;
+        let key = if args.pending {
+            "enroll_uri"
+        } else {
+            "join_uri"
+        };
+        let mut body = serde_json::Map::new();
+        body.insert("client_id".into(), serde_json::json!(id));
+        body.insert(key.into(), serde_json::json!(uri));
+        body.insert("expires_at".into(), serde_json::json!(expires_at));
+        body.insert("single_use".into(), serde_json::json!(args.pending));
+        util::json(&serde_json::Value::Object(body))?;
     } else {
         println!("Client `{id}` created (label: {}).", args.label);
         if providers.is_empty() {
@@ -558,15 +575,81 @@ fn client_add(config_path: &Path, file: &mut ServerFile, args: ClientAddArgs) ->
             );
         }
         println!();
-        println!(
-            "Join URI (valid until {}):",
-            (Utc::now() + Duration::seconds(expires as i64)).to_rfc3339()
-        );
-        println!("{uri}");
-        println!();
-        println!("Send it once to the client operator. It contains the client token.");
+        if args.pending {
+            println!("Enrollment code (single use, valid until {expires_at}):");
+            println!("{uri}");
+            println!();
+            println!("The token is released once, when the device redeems the code.");
+        } else {
+            println!("Join URI (valid until {expires_at}):");
+            println!("{uri}");
+            println!();
+            println!("Send it once to the client operator. It contains the client token.");
+        }
     }
     Ok(0)
+}
+
+/// Writes a sealed pending record and returns the one-time `hcl://enroll/…`.
+fn pending_uri(
+    file: &ServerFile,
+    client_id: &ClientId,
+    id: &str,
+    token: &str,
+    expires: u64,
+    master: &[u8; 32],
+) -> Result<String> {
+    let mut secret_bytes = [0u8; 32];
+    getrandom::fill(&mut secret_bytes).map_err(|e| msg(format!("no randomness: {e}")))?;
+    let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(secret_bytes);
+    let key = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(Sha256::digest(secret.as_bytes()).as_slice());
+    let dir = file.server.state_dir.join("enroll");
+    std::fs::create_dir_all(&dir)?;
+    let sealed = seal_vault(
+        master,
+        client_id,
+        BTreeMap::from([("token".to_string(), token.to_string())]),
+        BTreeMap::new(),
+        1,
+        fresh_salt(),
+        fresh_nonce(),
+        Utc::now(),
+    )?;
+    write_atomic(&dir.join(format!("{key}.vault")), &sealed)?;
+    let expires_at = Utc::now() + Duration::seconds(expires as i64);
+    let label = file
+        .clients
+        .get(id)
+        .map(|client| client.label.clone())
+        .unwrap_or_default();
+    let meta = serde_json::json!({ "client_id": id, "label": label, "expires_at": expires_at });
+    write_atomic(
+        &dir.join(format!("{key}.json")),
+        &serde_json::to_vec(&meta)?,
+    )?;
+
+    let cert_path = file
+        .tls
+        .cert
+        .clone()
+        .unwrap_or_else(|| file.server.state_dir.join("tls/cert.pem"));
+    let cert_pem = std::fs::read(&cert_path)?;
+    let pin = file
+        .tls
+        .pin
+        .clone()
+        .ok_or_else(|| msg("tls.pin is missing; run `hcl server tls renew`"))?;
+    let payload = EnrollPayload {
+        v: 2,
+        u: file.server.url.clone(),
+        id: id.to_string(),
+        s: secret,
+        p: pin,
+        ca: base64::engine::general_purpose::STANDARD.encode(cert_pem),
+        e: expires_at,
+    };
+    encode_enroll(&payload).map_err(msg)
 }
 
 fn client_ls(file: &ServerFile, args: ClientLsArgs) -> Result<i32> {

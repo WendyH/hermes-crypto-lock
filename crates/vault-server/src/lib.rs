@@ -7,6 +7,7 @@
 
 pub mod admin;
 pub mod api;
+pub mod enroll;
 pub mod envelope;
 pub mod error;
 pub mod lease;

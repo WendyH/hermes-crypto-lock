@@ -54,6 +54,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/session/{session_id}/ack", post(ack_session))
         .route("/api/v1/session/{session_id}", delete(cancel_session))
         .route("/api/v1/lease/status", get(lease_status))
+        .route("/v2/enroll/join", post(crate::enroll::redeem))
         .route("/api/v1/health", get(health))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,

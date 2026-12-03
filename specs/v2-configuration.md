@@ -143,9 +143,9 @@ upstream, заголовок или секрет.
 
 ### Клиенты
 
-Профиль появляется в конфиге только после успешного enrollment. `client add` создаёт pending
-enrollment, резервирует label и печатает URI; `token_hash` записывается в момент погашения.
-До этого клиента нет в `client ls` — он виден в `client ls --pending`.
+`client add` записывает профиль и `token_hash` сразу. С `--pending` токен не печатается:
+он запечатан мастер-ключом в `state/enroll/<sha256(secret)>.vault` и выдаётся один раз через
+`POST /v2/enroll/join`. Просроченный код не удаляет профиль — уберите его через `client rm`.
 
 | Поле | По умолчанию | Смысл |
 | --- | --- | --- |
@@ -157,8 +157,8 @@ enrollment, резервирует label и печатает URI; `token_hash` �
 | `max_pending` | из `[defaults]` | Одновременных `pending` на клиента |
 | `renewal` | из `[defaults]` | `on_activity` или `manual` |
 | `ip_binding` | из `[defaults]` | Привязка лиза к IP одобрения |
-| `token_hash` | при enrollment | `blake3$...`; руками не редактируется |
-| `created` | при enrollment | ISO-8601, информационно |
+| `token_hash` | при создании клиента | `blake3$...`; руками не редактируется |
+| `created` | при создании клиента | ISO-8601, информационно |
 | `enabled` | `true` | `false` немедленно инвалидирует токен и лизы |
 
 Ключ таблицы — ULID, а не label: переименование не ломает токен и лизы. `hcl client ls`

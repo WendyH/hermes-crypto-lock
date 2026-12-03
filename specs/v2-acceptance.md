@@ -39,8 +39,8 @@ tags: [v2, acceptance, tests]
 
 | ID | Критерий | Проверка | Статус |
 | --- | --- | --- | --- |
-| AC-V2-13 | `client add` печатает URI один раз; `join` создаёт конфиг и запускает брокер | план: join-happy-path | нет |
-| AC-V2-14 | Повторный `join` тем же секретом и истёкший секрет дают `401 invalid_enrollment` | план: join-single-use | нет |
+| AC-V2-13 | `client add` печатает URI один раз; `join` создаёт конфиг и (с `--start`) запускает брокер | `crates/hcl/tests/cli.rs`, ручной стенд | есть |
+| AC-V2-14 | Повторный `join` тем же секретом и истёкший секрет дают `401 invalid_enrollment` | `crates/vault-server/tests/api_flow.rs::enrollment_secret_is_single_use`, ручной стенд | есть |
 | AC-V2-15 | При `allow=auto` IP наблюдаемый при join записывается как `/32`; лиз с другого IP — `403 lease_ip_mismatch` | план: join-binds-ip | нет |
 
 ## Enrollment C (device login)
