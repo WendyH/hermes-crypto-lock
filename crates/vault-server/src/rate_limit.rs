@@ -74,6 +74,7 @@ pub struct Limiters {
     pub init_per_ip: RateLimiter,
     pub status_per_client: RateLimiter,
     pub proxy_per_lease: RateLimiter,
+    pub enroll_per_ip: RateLimiter,
 }
 
 impl Limiters {
@@ -83,6 +84,7 @@ impl Limiters {
             init_per_ip: RateLimiter::new(config.init_per_minute_per_ip),
             status_per_client: RateLimiter::new(config.status_per_minute_per_client),
             proxy_per_lease: RateLimiter::new(config.proxy_per_minute_per_lease),
+            enroll_per_ip: RateLimiter::new(config.init_per_minute_per_ip),
         }
     }
 
@@ -91,6 +93,7 @@ impl Limiters {
         self.init_per_ip.sweep();
         self.status_per_client.sweep();
         self.proxy_per_lease.sweep();
+        self.enroll_per_ip.sweep();
     }
 }
 

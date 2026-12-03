@@ -743,3 +743,59 @@ async fn device_login_releases_the_token_after_approval_once() {
     assert_eq!(status, StatusCode::GONE, "{body}");
     assert_eq!(body["error"]["code"], "enrollment_used");
 }
+
+#[tokio::test]
+async fn device_login_limits_pending_requests_per_ip() {
+    let fixture = fixture();
+    let secret = "C".repeat(43);
+    let key = hcl_core::base64url::encode(&Sha256::digest(secret.as_bytes()));
+    let dir = fixture.state.config_path.parent().unwrap().join("enroll");
+    std::fs::create_dir_all(&dir).unwrap();
+    let sealed = seal_vault(
+        &MASTER_KEY,
+        &fixture.client_id,
+        BTreeMap::from([("token".to_string(), "hcl_v1_limit".to_string())]),
+        BTreeMap::new(),
+        1,
+        fresh_salt(),
+        fresh_nonce(),
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    write_atomic(&dir.join(format!("{key}.vault")), &sealed).unwrap();
+    let meta = serde_json::json!({
+        "client_id": fixture.client_id.as_str(),
+        "label": "fixture",
+        "expires_at": chrono::Utc::now() + chrono::Duration::minutes(5),
+    });
+    std::fs::write(
+        dir.join(format!("{key}.json")),
+        serde_json::to_vec(&meta).unwrap(),
+    )
+    .unwrap();
+
+    for _ in 0..3 {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v2/enroll/start")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({"client_id": fixture.client_id.as_str()}).to_string(),
+            ))
+            .unwrap();
+        let (status, body) = call(&fixture, request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v2/enroll/start")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({"client_id": fixture.client_id.as_str()}).to_string(),
+        ))
+        .unwrap();
+    let (status, body) = call(&fixture, request).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"]["code"], "rate_limited");
+}

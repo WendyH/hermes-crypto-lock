@@ -164,7 +164,7 @@ cryptographic signature.
 
 - Version `2.0.0-alpha.1` (one `hcl` binary, TOML, single-use enrollment) on top of
   the shipped `1.2.0`; Linux x86_64 server and Linux/Windows x86_64 clients.
-- 153 tests across six crates; `cargo audit` is a blocking CI gate.
+- 155 tests across six crates; `cargo audit` is a blocking CI gate.
 - Live end-to-end approval has been exercised in the author's deployment (Hermes
   Agent runs on it), but no reproducible transcript or CI test is in this
   repository. Run the [acceptance check](docs/internal/acceptance.md) on your own

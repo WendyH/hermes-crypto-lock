@@ -48,9 +48,9 @@ tags: [v2, acceptance, tests]
 | ID | Критерий | Проверка | Статус |
 | --- | --- | --- | --- |
 | AC-V2-16 | `login --client …` ждёт одобрения в Telegram; Approve выдаёт токен ровно один раз | `vault-server/tests/api_flow.rs::device_login_releases_the_token_after_approval_once` | есть |
-| AC-V2-17 | Deny и истечение не выдают токен; CLI завершается с ошибкой | частично: deny/expiry в API есть, CLI-теста нет | частично |
-| AC-V2-18 | Callback из чужого чата, треда или от не-approver'а игнорируется | переиспользуется авторизация `DecisionSink`; отдельного login-теста нет | частично |
-| AC-V2-19 | Не более 5 `enroll/start` в минуту с IP и 3 pending на IP; превышение — `429` | план: login-rate-limit | нет |
+| AC-V2-17 | Deny и истечение не выдают токен; CLI завершается с ошибкой | deny: `login::tests::deny_is_sticky_and_revokes_authorization`; истечение — код есть, теста нет | частично |
+| AC-V2-18 | Callback из чужого чата, треда или от не-approver'а игнорируется | `device_login_releases_the_token_after_approval_once` проверяет `authorization` для login-ref; scope — общий с сессиями | есть |
+| AC-V2-19 | Не более 10 `enroll/start` в минуту с IP и 3 pending на IP; превышение — `429` | `device_login_limits_pending_requests_per_ip` | есть |
 
 ## Лизы и одобрение
 

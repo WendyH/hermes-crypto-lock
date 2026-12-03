@@ -6,7 +6,7 @@
 //! gateway's [`DecisionSink`] callbacks for its own `ApprovalRef`s before the
 //! session store does.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -46,6 +46,7 @@ pub struct LoginRecord {
     pub approver_ids: Vec<i64>,
     pub approval_ref: ApprovalRef,
     pub state: LoginState,
+    pub peer_ip: IpAddr,
     pub expires_at: DateTime<Utc>,
     pub vault_path: PathBuf,
     pub meta_path: PathBuf,
@@ -81,6 +82,20 @@ impl LoginStore {
                 record.state = LoginState::Cancelled;
             }
         }
+    }
+
+    /// Number of live (pending, unexpired) logins started from one address.
+    pub fn pending_for_ip(&self, ip: IpAddr) -> usize {
+        let now = Utc::now();
+        self.records
+            .iter()
+            .filter(|entry| {
+                let record = lock(entry.value());
+                record.peer_ip == ip
+                    && record.state == LoginState::Pending
+                    && now < record.expires_at
+            })
+            .count()
     }
 
     /// Called by the Telegram gateway before it authorizes a callback.
@@ -185,6 +200,12 @@ pub async fn start(
 ) -> Result<Json<StartResponse>, ApiError> {
     let client_id = ClientId::parse(request.client_id.clone())
         .map_err(|_| invalid(&ctx, "invalid client_id"))?;
+    if let Err(retry) = state.limiters.enroll_per_ip.check(&peer.ip().to_string()) {
+        return Err(ApiError::rate_limited(&ctx, retry));
+    }
+    if state.logins.pending_for_ip(peer.ip()) >= 3 {
+        return Err(ApiError::rate_limited(&ctx, 60));
+    }
     let registry = state.registry.load();
     let profile = registry
         .get(&client_id)
@@ -217,6 +238,7 @@ pub async fn start(
         approver_ids: profile.config.approver_ids.clone(),
         approval_ref,
         state: LoginState::Pending,
+        peer_ip: peer.ip(),
         expires_at,
         vault_path,
         meta_path,
@@ -381,4 +403,43 @@ fn unavailable(ctx: &RequestContext, message: &str) -> ApiError {
         ErrorCode::ApprovalChannelUnavailable,
         message,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(approval_ref: ApprovalRef) -> LoginRecord {
+        LoginRecord {
+            client_id: ClientId::parse("test-client").unwrap(),
+            label: "test".to_string(),
+            chat_id: 1,
+            thread_id: None,
+            approver_ids: vec![1],
+            approval_ref,
+            state: LoginState::Pending,
+            peer_ip: "127.0.0.1".parse().unwrap(),
+            expires_at: Utc::now() + chrono::Duration::minutes(5),
+            vault_path: PathBuf::from("/nonexistent.vault"),
+            meta_path: PathBuf::from("/nonexistent.json"),
+            token: None,
+        }
+    }
+
+    #[test]
+    fn deny_is_sticky_and_revokes_authorization() {
+        let store = LoginStore::new();
+        let approval_ref = ApprovalRef::generate();
+        store.insert("login".to_string(), record(approval_ref));
+        assert!(store.authorization(&approval_ref).is_some());
+        assert_eq!(
+            store.deny(&approval_ref, 7),
+            Some(DecisionOutcome::Denied { approver: 7 })
+        );
+        assert!(store.authorization(&approval_ref).is_none());
+        assert_eq!(
+            store.approve(&approval_ref, 7),
+            Some(DecisionOutcome::AlreadyHandled)
+        );
+    }
 }
