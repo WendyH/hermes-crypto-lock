@@ -31,6 +31,10 @@
   создаёт пользователя, `config.toml`, сертификат и unit `hcl.service`, запускает
   сервис; повторный запуск обновляет бинарь, не трогая конфиг и не перезапуская
   сервис.
+- **Device login.** `hcl login URL --pin … --client <id> --ca cert.pem` создаёт
+  заявку, отправляет в Telegram обычное одобрение и после Approve пишет конфиг;
+  токен выдаётся ровно один раз (`GET /v2/enroll/{id}`). Клиент предварительно
+  резервируется через `client add --pending`.
 - **Брокер**: `hcl broker` + `--install/--uninstall` (schtasks / systemd user unit).
 - Интеграционные тесты `crates/hcl/tests/cli.rs`.
 

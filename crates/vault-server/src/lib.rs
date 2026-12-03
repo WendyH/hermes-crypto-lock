@@ -11,6 +11,7 @@ pub mod enroll;
 pub mod envelope;
 pub mod error;
 pub mod lease;
+pub mod login;
 pub mod metrics;
 pub mod proxy;
 pub mod rate_limit;

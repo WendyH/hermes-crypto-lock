@@ -63,9 +63,21 @@ pub struct TrustArgs {
 
 #[derive(Args, Debug)]
 pub struct LoginArgs {
+    /// Public server URL, e.g. https://147.45.216.66:9443.
     pub url: String,
     #[arg(long)]
     pub pin: Option<String>,
+    /// Client id reserved by the admin with `client add --pending`.
+    #[arg(long)]
+    pub client: String,
+    /// PEM certificate of the server (needed for a self-signed alpha server).
+    #[arg(long)]
+    pub ca: Option<PathBuf>,
+    #[arg(long)]
+    pub force: bool,
+    /// Start the broker after login.
+    #[arg(long)]
+    pub start: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -208,10 +220,156 @@ fn redeem_enrollment(payload: &EnrollPayload, ca_path: &Path) -> Result<String> 
     })
 }
 
-pub fn login(_explicit: Option<PathBuf>, args: LoginArgs) -> Result<i32> {
-    let _ = args;
-    Err(msg(
-        "device login is not available in this build: ask the server admin for a join URI (`hcl server client add <label>`)",
+pub fn login(explicit: Option<PathBuf>, args: LoginArgs) -> Result<i32> {
+    let config_path = client_config_path(explicit.as_deref());
+    if config_path.exists() && !args.force {
+        return Err(msg(format!(
+            "{} already exists; pass --force to replace it",
+            config_path.display()
+        )));
+    }
+    let pin_text = args
+        .pin
+        .clone()
+        .ok_or_else(|| msg("--pin is required; ask the server admin for the SPKI pin"))?;
+    let pin = SpkiPin::parse(&pin_text).map_err(msg)?;
+    let ca_path = config_path.with_file_name("ca.pem");
+    if let Some(parent) = config_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| msg(format!("cannot create {}: {e}", parent.display())))?;
+    }
+    if let Some(source) = args.ca.as_ref() {
+        if source != &ca_path {
+            std::fs::copy(source, &ca_path)
+                .map_err(|e| msg(format!("cannot copy {}: {e}", source.display())))?;
+        }
+    }
+    if !ca_path.is_file() {
+        return Err(msg(
+            "the server certificate is required for a self-signed server; pass --ca <cert.pem>",
+        ));
+    }
+    let server = args.url.trim_end_matches('/').to_string();
+    let hostname = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "device".to_string());
+    let client_id = args.client.clone();
+
+    let token = runtime()?.block_on(async {
+        let tls = ClientTlsConfig {
+            verify_platform_roots: false,
+            pin_sha256: vec![pin],
+            ca_file: Some(ca_path.clone()),
+        };
+        let tls = vault_client::tls::build(&tls).map_err(|e| msg(e.to_string()))?;
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|e| msg(format!("cannot build the HTTP client: {e}")))?;
+
+        let response = client
+            .post(format!("{server}/v2/enroll/start"))
+            .json(&serde_json::json!({
+                "client_id": client_id,
+                "hostname": hostname,
+                "platform": std::env::consts::OS,
+            }))
+            .send()
+            .await
+            .map_err(|e| msg(format!("cannot reach the server: {e}")))?;
+        let status = response.status();
+        let body: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|e| msg(format!("invalid server response: {e}")))?;
+        if !status.is_success() {
+            return Err(server_error(status, &body));
+        }
+        let enrollment_id = body
+            .get("enrollment_id")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| msg("server response has no enrollment_id"))?
+            .to_string();
+        let poll_after = body
+            .get("poll_after_ms")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(2000);
+        println!("Запрос отправлен. Одобрите вход в Telegram…");
+        let deadline = std::time::Instant::now() + Duration::from_secs(600);
+        loop {
+            if std::time::Instant::now() > deadline {
+                return Err(msg("device login expired before approval"));
+            }
+            tokio::time::sleep(Duration::from_millis(poll_after)).await;
+            let response = client
+                .get(format!("{server}/v2/enroll/{enrollment_id}"))
+                .send()
+                .await
+                .map_err(|e| msg(format!("cannot reach the server: {e}")))?;
+            let status = response.status();
+            let body: serde_json::Value = response
+                .json()
+                .await
+                .map_err(|e| msg(format!("invalid server response: {e}")))?;
+            match body.get("status").and_then(|value| value.as_str()) {
+                Some("pending") => continue,
+                Some("approved") => {
+                    return body
+                        .get("token")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string)
+                        .ok_or_else(|| msg("server approved the login but sent no token"));
+                }
+                _ => return Err(server_error(status, &body)),
+            }
+        }
+    })?;
+
+    let file = ClientFile {
+        server: server.clone(),
+        token,
+        pin: Some(pin_text),
+        client_id: Some(client_id.clone()),
+        provider: None,
+    };
+    file.save(&config_path)?;
+    let internal = file.to_internal(Some(ca_path.clone())).map_err(msg)?;
+    write_yaml_secret(&client_yaml_path(&config_path), &internal)?;
+    if args.start {
+        start_broker(&config_path)?;
+    }
+    if args.json {
+        util::json(&serde_json::json!({
+            "client_id": client_id,
+            "server": server,
+            "config": config_path.display().to_string(),
+            "broker_started": args.start,
+        }))?;
+    } else {
+        println!("Вход выполнен: `{client_id}`.");
+        println!("  server: {server} (pinned)");
+        println!("  config: {}", config_path.display());
+        println!();
+        println!("Next:");
+        println!("  hcl status");
+        println!("  hcl broker --install");
+    }
+    Ok(0)
+}
+
+fn server_error(status: reqwest::StatusCode, body: &serde_json::Value) -> crate::util::Error {
+    let code = body
+        .pointer("/error/code")
+        .and_then(|value| value.as_str())
+        .unwrap_or("login_failed");
+    let message = body
+        .pointer("/error/message")
+        .and_then(|value| value.as_str())
+        .unwrap_or("no detail");
+    msg(format!(
+        "login failed ({} {code}): {message}",
+        status.as_u16()
     ))
 }
 

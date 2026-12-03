@@ -656,3 +656,90 @@ async fn enrollment_secret_is_single_use() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"]["code"], "invalid_enrollment");
 }
+
+#[tokio::test]
+async fn device_login_releases_the_token_after_approval_once() {
+    let fixture = fixture();
+    let secret = "B".repeat(43);
+    let key = hcl_core::base64url::encode(&Sha256::digest(secret.as_bytes()));
+    let dir = fixture.state.config_path.parent().unwrap().join("enroll");
+    std::fs::create_dir_all(&dir).unwrap();
+    let token = "hcl_v1_login_test";
+    let sealed = seal_vault(
+        &MASTER_KEY,
+        &fixture.client_id,
+        BTreeMap::from([("token".to_string(), token.to_string())]),
+        BTreeMap::new(),
+        1,
+        fresh_salt(),
+        fresh_nonce(),
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    write_atomic(&dir.join(format!("{key}.vault")), &sealed).unwrap();
+    let meta = serde_json::json!({
+        "client_id": fixture.client_id.as_str(),
+        "label": "fixture",
+        "expires_at": chrono::Utc::now() + chrono::Duration::minutes(5),
+    });
+    std::fs::write(
+        dir.join(format!("{key}.json")),
+        serde_json::to_vec(&meta).unwrap(),
+    )
+    .unwrap();
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v2/enroll/start")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "client_id": fixture.client_id.as_str(),
+                "hostname": "test-host",
+                "platform": "linux",
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let (status, body) = call(&fixture, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let enrollment_id = body["enrollment_id"].as_str().unwrap().to_string();
+
+    let approval = fixture.channel.requests().pop().expect("approval request");
+    let authorization = fixture
+        .state
+        .authorization(approval.approval_ref)
+        .await
+        .expect("the login callback must be authorized");
+    assert_eq!(authorization.client_id, fixture.client_id);
+    let outcome = fixture
+        .state
+        .approve(approval.approval_ref, 111111111)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        approval::DecisionOutcome::Approved {
+            approver: 111111111
+        }
+    );
+
+    let request = Request::builder()
+        .method("GET")
+        .uri(format!("/v2/enroll/{enrollment_id}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = call(&fixture, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "approved");
+    assert_eq!(body["token"], token);
+
+    let request = Request::builder()
+        .method("GET")
+        .uri(format!("/v2/enroll/{enrollment_id}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = call(&fixture, request).await;
+    assert_eq!(status, StatusCode::GONE, "{body}");
+    assert_eq!(body["error"]["code"], "enrollment_used");
+}

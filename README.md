@@ -117,6 +117,8 @@ curl -fsSL https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/depl
 The server installer downloads `hcl`, writes `/etc/hermes-crypto-lock/config.toml`
 and a systemd unit. Provider secrets and clients are added afterwards with
 `hcl server provider add`, `hcl server secret set` and `hcl server client add`.
+A client either redeems a `hcl://enroll/…` code or asks for approval with
+`hcl login https://host:9443 --pin … --client <id> --ca cert.pem`.
 `specs/v2-status.md` lists what the alpha does and what is still missing.
 
 ### 1.2 installers
@@ -144,7 +146,7 @@ cryptographic signature.
 
 - Version `2.0.0-alpha.1` (one `hcl` binary, TOML, single-use enrollment) on top of
   the shipped `1.2.0`; Linux x86_64 server and Linux/Windows x86_64 clients.
-- 152 tests across six crates; `cargo audit` is a blocking CI gate.
+- 153 tests across six crates; `cargo audit` is a blocking CI gate.
 - Live end-to-end approval has been exercised in the author's deployment (Hermes
   Agent runs on it), but no reproducible transcript or CI test is in this
   repository. Run the [acceptance check](docs/internal/acceptance.md) on your own

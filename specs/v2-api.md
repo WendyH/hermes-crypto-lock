@@ -64,39 +64,56 @@ URI содержит base64url(JSON):
 
 ### C. Device login
 
+The admin reserves the client first (the token stays sealed on the server):
+
 ```bash
-hcl login https://147.45.216.66:9443 --pin pNAo...
+hcl server client add hcl-win-prod-02 --pending
+```
+
+The device then asks for approval; it needs the server certificate for the
+self-signed alpha server:
+
+```bash
+hcl login https://147.45.216.66:9443 --pin pNAo... \
+  --client hcl-win-prod-02 --ca cert.pem
 ```
 
 `POST /v2/enroll/start`
 
 ```json
-{"label": "hcl-win-prod-02", "hostname": "DESKTOP-ABC", "os": "windows", "arch": "x86_64"}
+{"client_id": "hcl-win-prod-02", "hostname": "DESKTOP-ABC", "platform": "windows"}
 ```
 
-`label` необязателен; по умолчанию — нормализованный hostname. Ответ `201`:
+Ответ `200`:
 
 ```json
-{"enrollment_id": "01JEXA...", "code": "7F3K2M", "expires_at": "2026-12-03T20:10:00Z", "poll_after_ms": 2000}
+{"enrollment_id": "Xk3...", "expires_at": "2026-12-03T20:10:00Z", "poll_after_ms": 2000}
 ```
 
-Сервер отправляет в Telegram заявку с тем же кодом и кнопками. Клиент печатает код и
-опрашивает `GET /v2/enroll/{id}` каждые `poll_after_ms`.
+Сервер отправляет в Telegram стандартную заявку на одобрение (label, hostname, платформа)
+в чат и approver'ам этого клиента. Клиент опрашивает `GET /v2/enroll/{id}` каждые
+`poll_after_ms`.
 
 `GET /v2/enroll/{id}`:
 
 ```json
-{"status": "pending", "expires_at": "2026-12-03T20:10:00Z"}
+{"status": "pending", "client_id": "hcl-win-prod-02", "expires_at": "2026-12-03T20:10:00Z"}
 ```
 
-После одобрения — тот же payload, что у join, плюс `status: "approved"`. Токен отдаётся
-ровно один раз; повторный poll — `410 enrollment_used`. Отказ — `{"status":"denied"}`,
-истечение — `{"status":"expired"}`.
+После одобрения:
+
+```json
+{"status": "approved", "client_id": "hcl-win-prod-02", "token": "hcl_v1_..."}
+```
+
+Токен отдаётся ровно один раз; повторный poll — `410 enrollment_used`. Отказ —
+`403 enrollment_denied`, истечение — `410 enrollment_expired`.
 
 `DELETE /v2/enroll/{id}` отменяет заявку; идемпотентно.
 
-Ограничения: `enroll_starts_per_minute_per_ip` (5), не более 3 pending на IP, TTL 10 минут.
-Код — 6 символов Crockford base32 без `I/L/O/U`, регистронезависим.
+TTL заявки — 10 минут. Отдельного 6-символьного кода и per-IP лимита в alpha нет:
+одобрение идёт теми же кнопками, что и сессия, а авторизация callback'а проверяет чат,
+тред и список approver'ов клиента.
 
 ## Лизы
 

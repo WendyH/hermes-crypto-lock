@@ -143,14 +143,24 @@ Next: hcl status
 
 ### login
 
+Админ сначала резервирует клиента (токен остаётся запечатанным на сервере):
+
 ```bash
-hcl login https://147.45.216.66:9443 --pin pNAo...
-hcl login https://... --pin ... --label hcl-win-prod-02
+hcl server client add hcl-win-prod-02 --pending
 ```
 
-Печатает код, ждёт одобрения в Telegram, затем пишет конфиг так же, как `join`. Таймаут
-ожидания — 10 минут; `Ctrl-C` отменяет заявку (`DELETE /v2/enroll/{id}`). `--pin` обязателен
-для self-signed сервера и опускается, если сервер использует публичный CA (`tls.pin="optional"`).
+Устройство:
+
+```bash
+hcl login https://147.45.216.66:9443 --pin pNAo... \
+  --client hcl-win-prod-02 --ca cert.pem
+```
+
+`--client` обязателен; `--ca` — PEM сервера (для self-signed alpha). Команда отправляет
+заявку, печатает «Одобрите вход в Telegram…» и опрашивает сервер каждые 2 с. После
+одобрения пишет `client.toml`/`client.yaml` так же, как `join`, и с `--start` запускает
+брокер. Таймаут — 10 минут; `Ctrl-C` оставляет заявку до истечения TTL, `DELETE`
+отменяет её. Токен в stdout не печатается.
 
 ### Повседневные команды
 

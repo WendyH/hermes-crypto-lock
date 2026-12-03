@@ -1,7 +1,7 @@
 //! Shared process state, the approval sink that the Telegram gateway calls, and
 //! the one-second sweeper.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -31,6 +31,7 @@ pub struct AppState {
     pub config: ArcSwap<ServerConfig>,
     pub sessions: Arc<SessionStore>,
     pub leases: Arc<LeaseStore>,
+    pub logins: Arc<crate::login::LoginStore>,
     pub master_key: Zeroizing<[u8; 32]>,
     approval: OnceLock<Arc<dyn ApprovalChannel>>,
     pub upstream_client: reqwest::Client,
@@ -38,6 +39,7 @@ pub struct AppState {
     pub metrics: Metrics,
     pub started_at: Instant,
     pub config_path: PathBuf,
+    pub enroll_dir: PathBuf,
     revision: AtomicU64,
 }
 
@@ -50,11 +52,16 @@ impl AppState {
     ) -> Result<Arc<Self>, String> {
         let registry = ClientRegistry::build(&config, 0)?;
         let limiters = Limiters::new(&config.limits);
+        let enroll_dir = config_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("enroll");
         Ok(Arc::new(Self {
             registry: ArcSwap::from_pointee(registry),
             config: ArcSwap::from_pointee(config),
             sessions: Arc::new(SessionStore::new()),
             leases: Arc::new(LeaseStore::new()),
+            logins: Arc::new(crate::login::LoginStore::new()),
             master_key: Zeroizing::new(master_key),
             approval: OnceLock::new(),
             upstream_client,
@@ -62,6 +69,7 @@ impl AppState {
             metrics: Metrics::new(),
             started_at: Instant::now(),
             config_path,
+            enroll_dir,
             revision: AtomicU64::new(0),
         }))
     }
@@ -308,6 +316,9 @@ impl DecisionSink for AppState {
         approval_ref: ApprovalRef,
         approver: i64,
     ) -> Result<DecisionOutcome, ChannelError> {
+        if let Some(outcome) = self.logins.approve(&approval_ref, approver) {
+            return Ok(outcome);
+        }
         let session = self
             .sessions
             .get_by_approval_ref(&approval_ref)
@@ -346,6 +357,9 @@ impl DecisionSink for AppState {
         approval_ref: ApprovalRef,
         approver: i64,
     ) -> Result<DecisionOutcome, ChannelError> {
+        if let Some(outcome) = self.logins.deny(&approval_ref, approver) {
+            return Ok(outcome);
+        }
         let session = self
             .sessions
             .get_by_approval_ref(&approval_ref)
@@ -389,6 +403,9 @@ impl DecisionSink for AppState {
     }
 
     async fn authorization(&self, approval_ref: ApprovalRef) -> Option<CallbackAuthorization> {
+        if let Some(auth) = self.logins.authorization(&approval_ref) {
+            return Some(auth);
+        }
         // A live lease outlives its handshake session: the `Revoke` button must
         // stay authorized for the whole proxy TTL, not just the 2-minute poll
         // window. The lease is checked first so an expired session does not

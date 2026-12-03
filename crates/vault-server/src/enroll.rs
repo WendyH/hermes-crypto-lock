@@ -6,7 +6,7 @@
 //! deletes the record. The secret is 256 bits, so guessing it is not practical;
 //! there is no per-IP limiter on this route for that reason.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -135,11 +135,7 @@ pub async fn redeem(
 }
 
 fn enroll_dir(state: &AppState) -> PathBuf {
-    state
-        .config_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("enroll")
+    state.enroll_dir.clone()
 }
 
 fn invalid(ctx: &RequestContext) -> ApiError {
