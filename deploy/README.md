@@ -24,19 +24,19 @@ This folder is a self-contained build. Full documentation:
 Server (Linux, root):
 
 ```bash
-sudo bash deploy/install-server.sh --version 1.1.0
+sudo bash deploy/install-server.sh --version 1.2.0
 ```
 
 Client (Linux):
 
 ```bash
-sudo bash deploy/install-client.sh --version 1.1.0 --broker --user "$USER"
+sudo bash deploy/install-client.sh --version 1.2.0 --broker --user "$USER"
 ```
 
 Client (Windows, PowerShell as Administrator, both files in one folder):
 
 ```powershell
-.\install-client.ps1 -Version 1.1.0
+.\install-client.ps1 -Version 1.2.0
 ```
 
 The installers verify `SHA256SUMS`; they do not verify a cryptographic

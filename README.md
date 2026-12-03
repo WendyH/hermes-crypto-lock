@@ -102,18 +102,18 @@ You need:
 
 ```bash
 # get the installers
-gh release download v1.1.0 -R WendyH/hermes-crypto-lock \
+gh release download v1.2.0 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p install-client.sh -p install-client.ps1 -p install-helpers.ps1
 
 # server (Linux, root)
-sudo bash install-server.sh --version 1.1.0
+sudo bash install-server.sh --version 1.2.0
 
 # client (Linux)
-sudo bash install-client.sh --version 1.1.0 --broker --user "$USER"
+sudo bash install-client.sh --version 1.2.0 --broker --user "$USER"
 ```
 
 Windows: download `install-client.ps1` and `install-helpers.ps1` into one folder
-and run `.\install-client.ps1 -Version 1.1.0` as Administrator.
+and run `.\install-client.ps1 -Version 1.2.0` as Administrator.
 
 The installers download the release, verify its SHA-256 checksum, write the
 config and, on Windows, install the Hermes plugin. They do **not** verify a
@@ -121,8 +121,8 @@ cryptographic signature.
 
 ## Status
 
-- Version `1.1.0`; Linux x86_64 server and Linux/Windows x86_64 clients.
-- 136 tests across six crates; `cargo audit` is a blocking CI gate.
+- Version `1.2.0`; Linux x86_64 server and Linux/Windows x86_64 clients.
+- 142 tests across six crates; `cargo audit` is a blocking CI gate.
 - Live end-to-end approval has been exercised in the author's deployment (Hermes
   Agent runs on it), but no reproducible transcript or CI test is in this
   repository. Run the [acceptance check](docs/internal/acceptance.md) on your own
