@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-03
+
 ### Изменено
 
 - **Неответ на запрос одобрения теперь считается отказом.** Окно задаёт сервер
@@ -25,8 +27,8 @@
 
 ### Добавлено
 
-- IPC `POST /activity?v=1` → `{"state":"active"|"pending"|"requested"|"denied"}`; `GET /health`
-  теперь отдаёт поле `state`.
+- IPC `POST /activity?v=1` → `{"state":"active"|"pending"|"requested"|"unanswered"|"denied"}`;
+  `GET /health` теперь отдаёт поле `state`.
 - Режимы `vault-client --activity` и `vault-client --renew`.
 - Ключ `broker.rearm_on_activity` (по умолчанию `true`).
 - Тесты: отсутствие автоповторов после неответа, один запрос на сообщение, идемпотентность во
@@ -148,6 +150,8 @@
 - `deploy/` — установщики для Linux и Windows, systemd-юниты, задача планировщика для
   broker'а, эталонные конфиги.
 
+[Unreleased]: https://github.com/WendyH/hermes-crypto-lock/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/WendyH/hermes-crypto-lock/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/WendyH/hermes-crypto-lock/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/WendyH/hermes-crypto-lock/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/WendyH/hermes-crypto-lock/releases/tag/v1.0.0
