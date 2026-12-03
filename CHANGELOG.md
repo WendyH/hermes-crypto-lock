@@ -20,12 +20,14 @@
   `client.toml`, `ca.pem` и `client.yaml` и проверяет срок.
 - **Шаблонный vault `providers-template`**: прокси-секрет вводится один раз и
   раскладывается во все клиентские vault'ы; прямые секреты — только по `--client`.
+- **Один процесс.** `hcl server serve`, `hcl broker`, `hcl token` и остальные режимы
+  работают внутри `hcl`; `hcl-server` и `vault-client` остались тонкими обёртками
+  над теми же библиотеками для старых установок.
 - **Брокер**: `hcl broker` + `--install/--uninstall` (schtasks / systemd user unit).
 - Интеграционные тесты `crates/hcl/tests/cli.rs`.
 
 ### Ограничения alpha
 
-- `hcl` пока управляет существующими `hcl-server`/`vault-client`, а не заменяет их.
 - Нет `/v2` API и `hcl login`; join-URI содержит долгоживущий токен.
 - Установщики и релизный пайплайн ещё не переведены на `hcl`.
 - Подробно: [`specs/v2-status.md`](specs/v2-status.md).

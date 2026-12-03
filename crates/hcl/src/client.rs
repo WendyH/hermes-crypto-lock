@@ -8,9 +8,8 @@ use clap::Args;
 use hcl_config::v2::{decode_join, ClientFile};
 use serde::Serialize;
 
-use crate::util::{
-    self, client_config_path, find_bin, msg, write_secret, write_yaml_secret, Result,
-};
+use crate::util::{self, client_config_path, msg, write_secret, write_yaml_secret, Result};
+use vault_client::cli::Mode;
 
 #[derive(Args, Debug)]
 pub struct JoinArgs {
@@ -115,7 +114,7 @@ pub fn join(explicit: Option<PathBuf>, args: JoinArgs) -> Result<i32> {
     write_yaml_secret(&yaml_path, &internal)?;
 
     if args.start {
-        start_broker(&yaml_path)?;
+        start_broker(&config_path)?;
     }
 
     if args.json {
@@ -169,43 +168,57 @@ fn provider(file: &ClientFile, explicit: Option<&str>) -> String {
 }
 
 fn client_bin() -> Result<PathBuf> {
-    find_bin("HCL_VAULT_CLIENT_BIN", "vault-client")
+    std::env::current_exe().map_err(|e| msg(format!("cannot locate hcl: {e}")))
 }
 
-fn base_args(yaml: &Path, provider: &str) -> Vec<String> {
-    vec![
-        "--config".to_string(),
-        yaml.to_string_lossy().to_string(),
-        "--route".to_string(),
-        provider.to_string(),
-    ]
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| msg(format!("cannot start the async runtime: {e}")))
+}
+
+fn run_mode(config: &hcl_config::ClientConfig, mode: Mode) -> Result<i32> {
+    match runtime()?.block_on(vault_client::run::run(config, mode)) {
+        Ok(()) => Ok(0),
+        Err(err) => {
+            eprintln!("{err}");
+            Ok(i32::from(err.exit_code().code()))
+        }
+    }
+}
+
+fn client_config(
+    explicit: Option<PathBuf>,
+) -> Result<(PathBuf, ClientFile, hcl_config::ClientConfig)> {
+    let (config_path, file, ca_path, _yaml) = load_client(explicit)?;
+    let internal = file.to_internal(Some(ca_path)).map_err(msg)?;
+    Ok((config_path, file, internal))
 }
 
 pub fn status(explicit: Option<PathBuf>, args: ClientArgs) -> Result<i32> {
-    let (_config, file, _ca, yaml) = load_client(explicit)?;
+    let (_config_path, file, config) = client_config(explicit)?;
     let provider = provider(&file, args.provider.as_deref());
-    let bin = client_bin()?;
-    let output = Command::new(&bin)
-        .args(base_args(&yaml, &provider))
-        .arg("--token")
-        .output()?;
-    let expires_in = if output.status.success() {
-        serde_json::from_slice::<serde_json::Value>(&output.stdout)
-            .ok()
-            .and_then(|value| value.get("expires_in").and_then(|v| v.as_u64()))
-    } else {
-        None
-    };
+    let (active, expires_in, detail, code) =
+        match runtime()?.block_on(vault_client::run::token_response(&config, &provider)) {
+            Ok(response) => (true, Some(response.expires_in), String::new(), 0),
+            Err(err) => (
+                false,
+                None,
+                err.to_string(),
+                i32::from(err.exit_code().code()),
+            ),
+        };
     if args.json {
         util::json(&serde_json::json!({
             "client_id": file.client_id,
             "server": file.server,
             "provider": provider,
-            "lease": if output.status.success() { "active" } else { "unavailable" },
+            "lease": if active { "active" } else { "unavailable" },
             "expires_in": expires_in,
-            "detail": String::from_utf8_lossy(&output.stderr).trim(),
+            "detail": detail,
         }))?;
-    } else if output.status.success() {
+    } else if active {
         println!(
             "lease:    active ({} route `{}`)",
             format_ttl(expires_in),
@@ -215,9 +228,9 @@ pub fn status(explicit: Option<PathBuf>, args: ClientArgs) -> Result<i32> {
         println!("client:   {}", file.client_id.clone().unwrap_or_default());
     } else {
         println!("lease:    unavailable");
-        println!("{:}", String::from_utf8_lossy(&output.stderr).trim());
+        println!("{detail}");
     }
-    Ok(output.status.code().unwrap_or(1))
+    Ok(code)
 }
 
 fn format_ttl(seconds: Option<u64>) -> String {
@@ -232,88 +245,45 @@ fn format_ttl(seconds: Option<u64>) -> String {
 }
 
 pub fn token(explicit: Option<PathBuf>, args: TokenArgs) -> Result<i32> {
-    let (_config, file, _ca, yaml) = load_client(explicit)?;
+    let (_config_path, file, config) = client_config(explicit)?;
     let provider = provider(&file, args.provider.as_deref());
-    let bin = client_bin()?;
-    util::run_inherit(
-        &bin,
-        &base_args(&yaml, &provider)
-            .into_iter()
-            .chain(["--token".to_string()])
-            .collect::<Vec<_>>(),
-        &[],
-    )
+    run_mode(&config, Mode::Token { route: provider })
 }
 
 pub fn secrets(explicit: Option<PathBuf>) -> Result<i32> {
-    let (_config, _file, _ca, yaml) = load_client(explicit)?;
-    let bin = client_bin()?;
-    util::run_inherit(
-        &bin,
-        &[
-            "--config".into(),
-            yaml.to_string_lossy().to_string(),
-            "--secrets".into(),
-        ],
-        &[],
-    )
+    let (_config_path, _file, config) = client_config(explicit)?;
+    run_mode(&config, Mode::Secrets)
 }
 
 pub fn renew(explicit: Option<PathBuf>) -> Result<i32> {
-    let (_config, _file, _ca, yaml) = load_client(explicit)?;
-    let bin = client_bin()?;
-    util::run_inherit(
-        &bin,
-        &[
-            "--config".into(),
-            yaml.to_string_lossy().to_string(),
-            "--renew".into(),
-        ],
-        &[],
-    )
+    let (_config_path, _file, config) = client_config(explicit)?;
+    run_mode(&config, Mode::Renew)
 }
 
 pub fn activity(explicit: Option<PathBuf>) -> Result<i32> {
-    let (_config, _file, _ca, yaml) = load_client(explicit)?;
-    let bin = client_bin()?;
-    util::run_inherit(
-        &bin,
-        &[
-            "--config".into(),
-            yaml.to_string_lossy().to_string(),
-            "--activity".into(),
-        ],
-        &[],
-    )
+    let (_config_path, _file, config) = client_config(explicit)?;
+    run_mode(&config, Mode::Activity)
 }
 
 pub fn broker(explicit: Option<PathBuf>, args: BrokerArgs) -> Result<i32> {
-    let (_config, _file, _ca, yaml) = load_client(explicit.clone())?;
+    let (config_path, _file, config) = client_config(explicit)?;
     if args.uninstall {
         return uninstall_broker();
     }
     if args.install {
-        return install_broker(&yaml);
+        return install_broker(&config_path);
     }
-    let bin = client_bin()?;
-    util::run_inherit(
-        &bin,
-        &[
-            "--config".into(),
-            yaml.to_string_lossy().to_string(),
-            "--broker".into(),
-        ],
-        &[],
-    )
+    run_mode(&config, Mode::Broker)
 }
 
-fn start_broker(yaml: &Path) -> Result<()> {
+fn start_broker(config: &Path) -> Result<()> {
     let bin = client_bin()?;
     Command::new(bin)
         .args([
+            "broker".to_string(),
+            "--foreground".to_string(),
             "--config".to_string(),
-            yaml.to_string_lossy().to_string(),
-            "--broker".to_string(),
+            config.to_string_lossy().to_string(),
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -324,8 +294,7 @@ fn start_broker(yaml: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn install_broker(yaml: &Path) -> Result<i32> {
-    let config = yaml.with_file_name("client.toml");
+fn install_broker(config: &Path) -> Result<i32> {
     let exe = std::env::current_exe()?;
     let cmd_path = config.with_file_name("broker.cmd");
     let script = format!(
@@ -376,7 +345,7 @@ fn uninstall_broker() -> Result<i32> {
 }
 
 #[cfg(not(windows))]
-fn install_broker(yaml: &Path) -> Result<i32> {
+fn install_broker(config: &Path) -> Result<i32> {
     let bin = client_bin()?;
     let unit_dir = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -386,9 +355,9 @@ fn install_broker(yaml: &Path) -> Result<i32> {
         .join("user");
     std::fs::create_dir_all(&unit_dir)?;
     let unit = format!(
-        "[Unit]\nDescription=Hermes Crypto Lock broker\n\n[Service]\nExecStart={} --config {} --broker\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription=Hermes Crypto Lock broker\n\n[Service]\nExecStart={} broker --foreground --config {}\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n",
         bin.display(),
-        yaml.display()
+        config.display()
     );
     let path = unit_dir.join("hcl-broker.service");
     std::fs::write(&path, unit)?;
@@ -525,16 +494,16 @@ pub fn doctor(explicit: Option<PathBuf>, args: DoctorArgs) -> Result<i32> {
             detail: "missing".into(),
         },
     });
-    checks.push(match find_bin("HCL_VAULT_CLIENT_BIN", "vault-client") {
-        Ok(path) => Check {
-            name: "vault-client".into(),
+    checks.push(match file.to_internal(Some(ca_path.clone())) {
+        Ok(_) => Check {
+            name: "config valid".into(),
             ok: true,
-            detail: path.display().to_string(),
+            detail: "converted".into(),
         },
         Err(err) => Check {
-            name: "vault-client".into(),
+            name: "config valid".into(),
             ok: false,
-            detail: err.to_string(),
+            detail: err,
         },
     });
     if args.json {

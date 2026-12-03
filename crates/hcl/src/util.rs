@@ -188,57 +188,6 @@ pub fn confirm_or_yes(prompt: &str, yes: bool) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Binaries
-// ---------------------------------------------------------------------------
-
-pub fn find_bin(env: &str, name: &str) -> Result<PathBuf> {
-    if let Some(value) = std::env::var_os(env) {
-        let path = PathBuf::from(value);
-        if path.is_file() {
-            return Ok(path);
-        }
-        return Err(msg(format!(
-            "{env} points to {}, which is not a file",
-            path.display()
-        )));
-    }
-    let exe = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
-    };
-    if let Ok(current) = std::env::current_exe() {
-        if let Some(dir) = current.parent() {
-            let sibling = dir.join(&exe);
-            if sibling.is_file() {
-                return Ok(sibling);
-            }
-        }
-    }
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            let candidate = dir.join(&exe);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    Err(msg(format!(
-        "cannot find {exe}; install it next to hcl or set {env}"
-    )))
-}
-
-pub fn run_inherit(bin: &Path, args: &[String], envs: &[(String, String)]) -> Result<i32> {
-    let mut command = Command::new(bin);
-    command.args(args);
-    for (key, value) in envs {
-        command.env(key, value);
-    }
-    let status = command.status()?;
-    Ok(status.code().unwrap_or(1))
-}
-
-// ---------------------------------------------------------------------------
 // Certificates
 // ---------------------------------------------------------------------------
 

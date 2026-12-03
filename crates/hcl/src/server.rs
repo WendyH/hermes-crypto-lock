@@ -17,9 +17,9 @@ use ipnet::IpNet;
 use serde::Serialize;
 
 use crate::util::{
-    self, cert_expiry, find_bin, generate_cert, host_from_url, key_from_pem, master_key_path, msg,
-    pin_from_public_key, read_line, read_master_key, read_secret, run_inherit, server_config_path,
-    slugify, write_secret, write_yaml_secret, Result,
+    self, cert_expiry, generate_cert, host_from_url, key_from_pem, master_key_path, msg,
+    pin_from_public_key, read_line, read_master_key, read_secret, server_config_path, slugify,
+    write_secret, write_yaml_secret, Result,
 };
 
 const TEMPLATE_ID: &str = "providers-template";
@@ -416,17 +416,16 @@ fn serve(explicit: Option<PathBuf>) -> Result<i32> {
     let yaml_path = file.server.state_dir.join("server.yaml");
     write_yaml_secret(&yaml_path, &internal)?;
     let master_b64 = base64::engine::general_purpose::STANDARD.encode(master);
-    let bin = find_bin("HCL_SERVER_BIN", "hcl-server")?;
-    let args = vec![
-        "--config".to_string(),
-        yaml_path.to_string_lossy().to_string(),
-        "serve".to_string(),
-    ];
-    run_inherit(
-        &bin,
-        &args,
-        &[("HERMES_MASTER_KEY".to_string(), master_b64)],
-    )
+    std::env::set_var("HERMES_MASTER_KEY", master_b64);
+    vault_server::serve::init_logging();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| msg(format!("cannot start the async runtime: {e}")))?;
+    match runtime.block_on(vault_server::serve::serve(Some(yaml_path))) {
+        Ok(()) => Ok(0),
+        Err(code) => Ok(i32::from(code)),
+    }
 }
 
 fn regenerate(explicit: Option<&Path>, file: &ServerFile) -> Result<()> {
@@ -1172,18 +1171,6 @@ fn doctor(explicit: Option<PathBuf>, args: ServerDoctorArgs) -> Result<i32> {
         name: "tls pin".into(),
         ok: pin.as_deref() == file.tls.pin.as_deref(),
         detail: pin.unwrap_or_else(|| "cannot read key".into()),
-    });
-    checks.push(match find_bin("HCL_SERVER_BIN", "hcl-server") {
-        Ok(path) => Check {
-            name: "hcl-server".into(),
-            ok: true,
-            detail: path.display().to_string(),
-        },
-        Err(err) => Check {
-            name: "hcl-server".into(),
-            ok: false,
-            detail: err.to_string(),
-        },
     });
     finish_doctor(checks, args.json)
 }

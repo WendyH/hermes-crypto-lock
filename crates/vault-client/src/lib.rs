@@ -18,5 +18,6 @@ pub mod logging;
 pub mod output;
 #[allow(unsafe_code)]
 pub mod proc;
+pub mod run;
 pub mod session;
 pub mod tls;

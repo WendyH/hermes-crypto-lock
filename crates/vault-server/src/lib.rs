@@ -14,6 +14,7 @@ pub mod metrics;
 pub mod proxy;
 pub mod rate_limit;
 pub mod registry;
+pub mod serve;
 pub mod session;
 pub mod state;
 pub mod vault;

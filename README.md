@@ -8,8 +8,9 @@ short-lived lease instead of the key itself. The real credential never leaves th
 vault server, and an egress proxy injects it into outbound requests.
 
 > **Name note:** HCL here means *Hermes Crypto Lock*, not HashiCorp Configuration
-> Language. The user-facing command is `hcl`; it supervises the `hcl-server` and
-> `vault-client` binaries.
+> Language. The user-facing command is `hcl`; it runs the server and the client
+> in-process. `hcl-server` and `vault-client` remain as thin wrappers for older
+> installations.
 >
 > **v2 alpha:** [`specs/v2-status.md`](specs/v2-status.md) lists what the new `hcl`
 > command already does and what is still missing.
