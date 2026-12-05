@@ -26,6 +26,7 @@ DEFAULT_SOCKET = _broker.DEFAULT_SOCKET
 IPC_VERSION = _broker.IPC_VERSION
 BrokerUnavailable = _broker.BrokerUnavailable
 ProtocolError = _broker.ProtocolError
+catalog = _broker.catalog
 fetch = _broker.fetch
 main = _broker.main
 request = _broker.request
@@ -35,6 +36,7 @@ __all__ = [
     "IPC_VERSION",
     "BrokerUnavailable",
     "ProtocolError",
+    "catalog",
     "fetch",
     "request",
 ]

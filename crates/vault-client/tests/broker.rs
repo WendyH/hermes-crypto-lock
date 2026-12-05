@@ -850,7 +850,8 @@ async fn a_revoked_broker_stops_handing_out_direct_secrets() {
 
 #[tokio::test]
 async fn an_oversized_secret_set_is_an_explicit_error_not_a_truncated_answer() {
-    let huge = "x".repeat(70 * 1024);
+    // One byte over the raised line budget, so the refusal path stays covered.
+    let huge = "x".repeat(ipc::MAX_LINE + 1024);
     let harness = harness(vec![payload(
         "hcl_lease_test",
         &huge,

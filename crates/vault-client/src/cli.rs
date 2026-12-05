@@ -20,6 +20,14 @@ pub enum Mode {
     Activity,
     /// Ask for a new approval without restarting the broker.
     Renew,
+    /// Print the catalog document (`GET /catalog` over broker IPC).
+    Catalog,
+    /// Merge the catalog into a Hermes Agent config file.
+    WriteHermesConfig {
+        target: Option<PathBuf>,
+        dry_run: bool,
+        pin_thinking: bool,
+    },
 }
 
 #[derive(Debug, Parser)]
@@ -53,6 +61,23 @@ pub struct Cli {
     /// Ask the broker for a new approval now, without restarting it.
     #[arg(long)]
     pub renew: bool,
+    /// Print the server's model catalog as one JSON object.
+    #[arg(long, conflicts_with_all = ["token", "secrets", "activity", "renew", "broker"])]
+    pub catalog: bool,
+    /// Project the catalog into a Hermes Agent `config.yaml` (idempotent merge).
+    #[arg(long, conflicts_with_all = ["token", "secrets", "activity", "renew", "broker"])]
+    pub write_hermes_config: bool,
+    /// Target `config.yaml` for `--write-hermes-config`
+    /// (default: `$HERMES_HOME/config.yaml`, else `~/.hermes/config.yaml`).
+    #[arg(long, value_name = "PATH", requires = "write_hermes_config")]
+    pub hermes_config: Option<PathBuf>,
+    /// With `--write-hermes-config`: show the diff and write nothing.
+    #[arg(long, requires = "write_hermes_config")]
+    pub dry_run: bool,
+    /// With `--write-hermes-config`: also pin `agent.reasoning_overrides` from the
+    /// catalog defaults. Off by default: a per-model override shadows `/reasoning`.
+    #[arg(long, requires = "write_hermes_config")]
+    pub pin_thinking: bool,
 }
 
 impl Cli {
@@ -71,13 +96,16 @@ impl Cli {
             self.secrets,
             self.activity,
             self.renew,
+            self.catalog,
+            self.write_hermes_config,
         ]
         .iter()
         .filter(|chosen| **chosen)
         .count();
         if selected > 1 {
             return Err(
-                "--broker, --token, --secrets, --activity and --renew are mutually exclusive"
+                "--broker, --token, --secrets, --activity, --renew, --catalog and \
+                 --write-hermes-config are mutually exclusive"
                     .to_string(),
             );
         }
@@ -86,6 +114,16 @@ impl Cli {
         }
         if self.renew {
             return Ok(Mode::Renew);
+        }
+        if self.catalog {
+            return Ok(Mode::Catalog);
+        }
+        if self.write_hermes_config {
+            return Ok(Mode::WriteHermesConfig {
+                target: self.hermes_config.clone(),
+                dry_run: self.dry_run,
+                pin_thinking: self.pin_thinking,
+            });
         }
         match (self.broker, self.token, self.secrets) {
             (false, false, false) => Ok(Mode::Delivery),
@@ -121,5 +159,58 @@ pub enum ExitCode {
 impl ExitCode {
     pub fn code(self) -> u8 {
         self as u8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Mode, String> {
+        let mut argv = vec!["vault-client"];
+        argv.extend_from_slice(args);
+        Cli::try_parse_from(argv).unwrap().mode()
+    }
+
+    #[test]
+    fn the_catalog_modes_are_wired() {
+        assert_eq!(parse(&["--catalog"]).unwrap(), Mode::Catalog);
+        assert_eq!(
+            parse(&["--write-hermes-config"]).unwrap(),
+            Mode::WriteHermesConfig {
+                target: None,
+                dry_run: false,
+                pin_thinking: false,
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "--write-hermes-config",
+                "--dry-run",
+                "--pin-thinking",
+                "--hermes-config",
+                "/tmp/config.yaml",
+            ])
+            .unwrap(),
+            Mode::WriteHermesConfig {
+                target: Some(PathBuf::from("/tmp/config.yaml")),
+                dry_run: true,
+                pin_thinking: true,
+            }
+        );
+    }
+
+    #[test]
+    fn the_catalog_modes_conflict_with_the_other_ones() {
+        // clap rejects the combination before `mode()` is consulted.
+        assert!(
+            Cli::try_parse_from(["vault-client", "--catalog", "--token", "--route", "openai"])
+                .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["vault-client", "--write-hermes-config", "--broker"]).is_err()
+        );
+        // `--dry-run` alone is a usage error.
+        assert!(Cli::try_parse_from(["vault-client", "--dry-run"]).is_err());
     }
 }

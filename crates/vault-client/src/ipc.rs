@@ -18,7 +18,12 @@ use crate::guard::SensitiveBytes;
 pub const IPC_VERSION: u8 = 1;
 /// Must stay in sync with the plugin's limit; a larger response is refused
 /// before anything secret leaves the broker.
-pub const MAX_LINE: usize = 64 * 1024;
+///
+/// Raised from 64 KiB to 256 KiB when `GET /catalog` arrived: a model catalog is
+/// metadata bounded by `server.yaml`, and a large deployment (100+ models with
+/// thinking levels) does not fit into 64 KiB. Old callers only ever *send*
+/// short lines, so this stays backward compatible in both directions.
+pub const MAX_LINE: usize = 256 * 1024;
 
 pub const ERROR_LEASE_EXPIRED: &str = "lease_expired_or_revoked";
 pub const ERROR_ROUTE_NOT_ALLOWED: &str = "route_not_allowed";
@@ -42,6 +47,10 @@ pub enum Request {
     /// A new message in the agent's chat. The broker may use it to start one
     /// new approval after an unanswered request; it never mints a token.
     Activity,
+    /// The client's model catalog (`GET /api/v1/models`), fetched by the broker
+    /// with its live lease. Metadata only — the generator projects it into the
+    /// Hermes config and never writes a secret.
+    Catalog,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -91,6 +100,7 @@ impl Request {
             ("GET", "/health") if params.is_empty() => Ok(Self::Health),
             ("POST", "/renew") if params.is_empty() => Ok(Self::Renew),
             ("POST", "/activity") if params.is_empty() => Ok(Self::Activity),
+            ("GET", "/catalog") if params.is_empty() => Ok(Self::Catalog),
             _ => Err(ProtocolError::Malformed),
         }
     }
@@ -104,6 +114,7 @@ impl Request {
             Self::Health => format!("GET /health?v={IPC_VERSION}"),
             Self::Renew => format!("POST /renew?v={IPC_VERSION}"),
             Self::Activity => format!("POST /activity?v={IPC_VERSION}"),
+            Self::Catalog => format!("GET /catalog?v={IPC_VERSION}"),
         }
     }
 }
@@ -165,6 +176,13 @@ impl ActivityResponse {
             state,
         }
     }
+}
+
+/// Answer to `GET /catalog`: the server's catalog document, verbatim.
+#[derive(Serialize, Deserialize)]
+pub struct CatalogResponse {
+    pub v: u8,
+    pub catalog: serde_json::Value,
 }
 
 #[derive(Serialize)]

@@ -300,6 +300,24 @@ impl BrokerState {
                 Err(error) => serde_json::to_vec(&error),
             },
             Ok(ipc::Request::Health) => serde_json::to_vec(&self.health().await),
+            Ok(ipc::Request::Catalog) => match self.catalog().await {
+                Ok(response) => {
+                    let bytes = serde_json::to_vec(&response);
+                    let fits = bytes
+                        .as_ref()
+                        .map(|bytes| bytes.len() < ipc::MAX_LINE)
+                        .unwrap_or(false);
+                    if fits {
+                        bytes
+                    } else {
+                        serde_json::to_vec(&ipc::ErrorResponse::new(
+                            ipc::ERROR_INTERNAL,
+                            "the model catalog does not fit into one IPC response",
+                        ))
+                    }
+                }
+                Err(error) => serde_json::to_vec(&error),
+            },
             Ok(ipc::Request::Activity) => serde_json::to_vec(&self.activity().await),
             Ok(ipc::Request::Renew) => match self.renew().await {
                 Ok(()) => serde_json::to_vec(&RenewResponse {
@@ -381,6 +399,66 @@ impl BrokerState {
             access_token: grant.lease_token.clone(),
             expires_in: expiry,
         })
+    }
+
+    /// The catalog behind the live lease. The lease token is the same for every
+    /// route of a lease, so any granted route can carry it; the answer is the
+    /// server's document, unscoped by route.
+    pub async fn catalog(&self) -> Result<ipc::CatalogResponse, ipc::ErrorResponse> {
+        if self.revoked.load(Ordering::Acquire) {
+            return Err(lease_error());
+        }
+        let (has_lease, expired, token) = {
+            let lease = self.lease.read().await;
+            match lease.as_ref() {
+                Some(view) => (
+                    true,
+                    view.is_expired(Utc::now()),
+                    view.proxies
+                        .values()
+                        .next()
+                        .map(|grant| grant.lease_token.clone()),
+                ),
+                None => (false, true, None),
+            }
+        };
+        if !has_lease || expired {
+            self.mark_unavailable("catalog request without an active lease")
+                .await;
+            return Err(lease_error());
+        }
+        let Some(token) = token else {
+            // A direct-only lease has no proxy route, so the server has nothing
+            // to answer about models.
+            return Err(ipc::ErrorResponse::new(
+                ipc::ERROR_ROUTE_NOT_ALLOWED,
+                "this lease has no proxy route, so there is no model catalog",
+            ));
+        };
+        let Some(api) = &self.api else {
+            return Err(ipc::ErrorResponse::new(
+                ipc::ERROR_INTERNAL,
+                "this broker was started without a server client",
+            ));
+        };
+        match api.catalog(&token).await {
+            Ok(catalog) => Ok(ipc::CatalogResponse {
+                v: ipc::IPC_VERSION,
+                catalog,
+            }),
+            Err(ClientError::LeaseUnavailable) => {
+                self.mark_unavailable("catalog request rejected the lease")
+                    .await;
+                Err(lease_error())
+            }
+            Err(err) => {
+                warn!(error = %err, "catalog request failed");
+                Err(ipc::ErrorResponse::new(
+                    ipc::ERROR_INTERNAL,
+                    "the model catalog could not be fetched",
+                ))
+            }
+        }
     }
 
     pub async fn take_secrets(&self) -> Result<SecretsResponse, ipc::ErrorResponse> {

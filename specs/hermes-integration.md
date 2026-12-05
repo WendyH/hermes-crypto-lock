@@ -117,13 +117,14 @@ Hermes Agent ◀──env──── hcl-hermes-plugin ◀──IPC (один �
 | `GET /health?v=1` | `{"v":1,"ok":true,"state":"active","revoked":false,"lease_expires_at":"…","routes":["openai"]}` без значений; `state` — `active`, `pending`, `unanswered`, `denied` или `expired`; при `lease_expires_at = null` поле опускается |
 | `POST /renew?v=1` | `{"v":1,"ok":true,"lease_expires_at":"…"}` — после нового одобрения |
 | `POST /activity?v=1` | `{"v":1,"ok":true,"state":"active"\|"pending"\|"requested"}` или `{"v":1,"ok":false,"state":"unanswered"\|"denied"}` — сигнал о новом сообщении в чате; токен не выдаёт |
+| `GET /catalog?v=1` | `{"v":1,"catalog":{…}}` — документ `GET /api/v1/models` этого клиента, полученный broker'ом по своему лизу. Только метаданные: ни секретов, ни `lease_token` в ответе нет; при отозванном/истёкшем лизе — `lease_expired_or_revoked`, у direct-only лиза — `route_not_allowed` |
 
 Ошибка: `{"v":1,"ok":false,"error":{"code":"…","message":"…"}}` с кодами
 `lease_expired_or_revoked`, `route_not_allowed`, `denied`, `unanswered`, `ipc_version_mismatch`,
 `internal`. `denied`/`unanswered` отдаёт только `POST /renew` — CLI переводит их в коды выхода
 `6`/`7`.
 Отсутствующий `v=1` — это `ipc_version_mismatch`, а не «старый клиент, попробуем угадать».
-Строка ограничена 64 КиБ; ответы с токенами и секретами сериализуются в буфер, который зануляется
+Строка ограничена 256 КиБ (до 1.3.0 — 64 КиБ: `GET /catalog` отдаёт каталог моделей, который не влезает в прежний бюджет); ответы с токенами и секретами сериализуются в буфер, который зануляется
 сразу после записи.
 
 ## Новые режимы `vault-client`
@@ -135,10 +136,13 @@ Hermes Agent ◀──env──── hcl-hermes-plugin ◀──IPC (один �
 | `--secrets` | разовое чтение direct-секретов (для отладки/плагина) | JSON `{"KEY":"VALUE"}` |
 | `--activity` | сигнал «новое сообщение в чате» | JSON `{"state":"…"}` |
 | `--renew` | новое одобрение без перезапуска, ждёт решения | JSON `{"ok":true,"lease_expires_at":"…"}` |
+| `--catalog` | печать каталога моделей клиента (отладка discovery) | документ каталога |
+| `--write-hermes-config [--dry-run] [--pin-thinking] [--hermes-config <path>]` | проекция каталога в `config.yaml` Hermes (см. `hcl-model-catalog` в `docs/engineering/model-catalog-plan.md`) | сводка `{ok, target, written, changed, providers, models, diff}`; diff — в `stderr` |
 | без флагов | одноразовый режим Command Helper | JSON `{secrets, proxies, lease_expires_at}` |
 
-Дисциплина `stdout` сохраняется: в режимах `--token` и `--secrets` печатается ровно один объект,
-логи — только в `stderr`/файл, при ошибке `stdout` пуст. Коды завершения: `0` успех,
+Дисциплина `stdout` сохраняется: в режимах `--token`, `--secrets`, `--catalog` и
+`--write-hermes-config` печатается ровно один объект, логи и человеческий diff — только в
+`stderr`/файл, при ошибке `stdout` пуст. Коды завершения: `0` успех,
 `2` конфиг или несовпадение версии IPC, `4` broker недоступен, `5` лиз истёк или отозван,
 `6` отказ сервера, `8` криптография.
 

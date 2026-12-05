@@ -22,9 +22,9 @@ tags: [rust, cli, tls-pinning, zeroize]
 
 | Аспект | Правило |
 | --- | --- |
-| Запуск | `vault-client [--config <path>] [--json-logs] [--broker \| --token --route <name> \| --secrets \| --activity \| --renew]`; без флагов — одноразовый Command Helper |
+| Запуск | `vault-client [--config <path>] [--json-logs] [--broker \| --token --route <name> \| --secrets \| --activity \| --renew \| --catalog \| --write-hermes-config [--dry-run] [--pin-thinking] [--hermes-config <path>]]`; без флагов — одноразовый Command Helper |
 | `stdin` | Не читается вообще: чтение заблокировало бы процесс на наследованном пайпе |
-| `stdout` | Ровно один JSON-объект при успехе; **пусто** при любой ошибке. Одноразовый режим — `{lease_expires_at, proxies, secrets}`, `--token` — только `{access_token, expires_in}`, `--secrets` — `{KEY: VALUE}`, `--activity` — `{state}`, `--renew` — `{ok, lease_expires_at}`; `--broker` не пишет в `stdout` вообще |
+| `stdout` | Ровно один JSON-объект при успехе; **пусто** при любой ошибке. Одноразовый режим — `{lease_expires_at, proxies, secrets}`, `--token` — только `{access_token, expires_in}`, `--secrets` — `{KEY: VALUE}`, `--activity` — `{state}`, `--renew` — `{ok, lease_expires_at}`, `--catalog` — документ каталога, `--write-hermes-config` — сводка `{ok, target, written, changed, providers, models, diff}`; `--broker` не пишет в `stdout` вообще |
 | `stderr` | Логи, предупреждения, диагностика; единственный поток для человека и агента при сбое |
 | TTY | Не требуется; интерактивных запросов нет |
 | Окружение | Читаются только `HCL_CLIENT_CONFIG`, `RUST_LOG`; секреты через окружение не передаются |
@@ -43,7 +43,7 @@ tags: [rust, cli, tls-pinning, zeroize]
 
 ## Режимы запуска
 
-Один бинарник обслуживает шесть сценариев. Режим выбирается флагами, взаимоисключающими на уровне `clap`.
+Один бинарник обслуживает восемь сценариев. Режим выбирается флагами, взаимоисключающими на уровне `clap`.
 
 | Режим | Флаги | Кто вызывает | Что попадает в `stdout` |
 | --- | --- | --- | --- |
@@ -53,6 +53,8 @@ tags: [rust, cli, tls-pinning, zeroize]
 | Секреты | `--secrets` | Hermes secret-source плагин, отладка | `{KEY: VALUE}` |
 | Активность | `--activity` | Плагин Hermes на каждое сообщение в чате | `{state}` |
 | Продление | `--renew` | Оператор, восстановление после отказа | `{ok, lease_expires_at}` |
+| Каталог | `--catalog` | Оператор, отладка discovery | документ `GET /api/v1/models` |
+| Проекция в Hermes | `--write-hermes-config [--dry-run] [--pin-thinking] [--hermes-config <path>]` | Администратор хоста | сводка `{ok, target, written, changed, providers, models, diff}` |
 
 **Выдача** — полный цикл из раздела «Порядок завершения»: `init`, ожидание человека, `status`,
 расшифровка, один объект в `stdout`, `ack`.
@@ -107,7 +109,7 @@ tags: [rust, cli, tls-pinning, zeroize]
 - В памяти: `proxy_routes → lease_token` и `direct`-секреты. На диск не пишется ничего; `Debug` не печатает содержимое.
 - `--token` отвечает из RAM без сети; при отозванном/истёкшем лизе возвращает `lease_expired_or_revoked`, CLI отображает это в код `5`.
 - `GET /secrets` отдаёт `direct`-секреты один раз; буфер ответа и значения зануляются после записи, повторный вызов пуст. После отзыва/истечения лиза выдача `direct`-секретов тоже прекращается.
-- Если весь `direct`-набор не помещается в один IPC-ответ (64 КиБ), broker возвращает явную ошибку `internal` и **не** расходует одноразовую выдачу — вызывающая сторона может повторить после `renew`.
+- Если весь `direct`-набор не помещается в один IPC-ответ (256 КиБ), broker возвращает явную ошибку `internal` и **не** расходует одноразовую выдачу — вызывающая сторона может повторить после `renew`. Тот же бюджет у `GET /catalog`: каталог сверх лимита — явная ошибка, не усечённая строка.
 - `POST /renew` — новый цикл одобрения; при успехе лиз подменяется атомарно. Молчаливого
   продления нет: `auto_renew` инициирует запрос за `renew_before_seconds` до истечения, ровно
   один раз. Если человек не ответил за окно сервера (`session_ttl_seconds`), запрос считается

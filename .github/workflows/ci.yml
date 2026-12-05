@@ -40,6 +40,12 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      # The Hermes plugin is stdlib-only Python; its IPC contract tests use a
+      # Unix socket, so they run on Linux only.
+      - name: Hermes integration tests (Python, stdlib)
+        if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s integrations/hermes/tests -v
+
       - name: Release build
         run: cargo build --release --workspace
       - name: No OpenSSL in the dependency graph

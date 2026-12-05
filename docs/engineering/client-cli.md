@@ -13,8 +13,22 @@ approved lease, print the secrets once, exit.
 | `--secrets` | asks a running broker for the `direct` secrets once | `{"KEY":"VALUE"}` |
 | `--activity` | reports a new message in the agent's chat | `{"state":"active"}` or `pending`/`requested`/`unanswered`/`denied` |
 | `--renew` | asks for a new approval and waits for the decision | `{"v":1,"ok":true,"lease_expires_at":"..."}` |
+| `--catalog` | asks the broker for the client's model catalog | the catalog document (`version`, `label`, `routes`, `models`) |
+| `--write-hermes-config` | projects that catalog into a Hermes `config.yaml` (`--dry-run`, `--pin-thinking`, `--hermes-config <path>`) | a summary object `{ok, target, written, changed, providers, models, diff}` |
 
-`--token`, `--secrets`, `--activity` and `--renew` require a broker. They never
+`--token`, `--secrets`, `--activity`, `--renew`, `--catalog` and
+`--write-hermes-config` require a broker. The last two read the server's
+`GET /api/v1/models` over the broker's live lease: no new approval, no secret in
+the answer.
+
+`--write-hermes-config` writes only the `providers.<label>[-<route>]` entries it
+created (marked `x-hcl-catalog: model-catalog`, a key Hermes ignores) plus
+`model`/`agent.reasoning_effort` when the file has none. Unknown blocks, other
+providers and an existing model choice survive; a second run is a byte-for-byte
+no-op, and `--dry-run` prints the diff on stderr while the file stays untouched.
+Credentials are never written: the generated `key_cmd` is
+`vault-client --token --route <route> --config <vault.yaml>`, exactly the wiring
+in [the Hermes guide](hermes-integration.md). They never
 contact the server directly and never print the long-lived provider key.
 
 `--activity` is for integrations that can see the chat: after a request went

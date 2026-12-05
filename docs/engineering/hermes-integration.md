@@ -52,9 +52,9 @@ present and wrong, the env var will not rescue it.
 
 ## IPC
 
-One line of JSON per request, one line per response. The request limit is 64 KiB
-(`MAX_LINE`), not 8 KiB. A larger response is an explicit `internal` error, not a
-truncated answer.
+One line of JSON per request, one line per response. The line limit is 256 KiB
+(`MAX_LINE`, 64 KiB before `GET /catalog` arrived), not 8 KiB. A larger response
+is an explicit `internal` error, not a truncated answer.
 
 Requests:
 

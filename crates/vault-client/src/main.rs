@@ -1,7 +1,7 @@
 //! `vault-client`: one run, one delivery, or a long-lived lease broker.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use zeroize::Zeroize;
 use vault_client::api::{ApiClient, ClientError};
 use vault_client::broker::{BrokerPolicy, BrokerState, LiveSessionSource, StartOutcome};
 use vault_client::cli::{Cli, ExitCode, Mode};
-use vault_client::{config, ipc, logging, output, proc, session, tls};
+use vault_client::{config, hermes_config, ipc, logging, output, proc, session, tls};
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
@@ -36,7 +36,7 @@ async fn main() -> std::process::ExitCode {
         }
     };
     let _log_guard = logging::init(&loaded.config.log, cli.json_logs);
-    let code = match run(&loaded.config, mode).await {
+    let code = match run(&loaded.config, &path, mode).await {
         Ok(()) => ExitCode::Success,
         Err(err) => {
             error!(
@@ -50,7 +50,7 @@ async fn main() -> std::process::ExitCode {
     std::process::ExitCode::from(code.code())
 }
 
-async fn run(config: &ClientConfig, mode: Mode) -> Result<(), ClientError> {
+async fn run(config: &ClientConfig, config_path: &Path, mode: Mode) -> Result<(), ClientError> {
     match mode {
         Mode::Delivery => deliver(config).await,
         Mode::Broker => run_broker(config).await,
@@ -58,6 +58,12 @@ async fn run(config: &ClientConfig, mode: Mode) -> Result<(), ClientError> {
         Mode::Secrets => print_secrets(config).await,
         Mode::Activity => report_activity(config).await,
         Mode::Renew => renew_now(config).await,
+        Mode::Catalog => print_catalog(config).await,
+        Mode::WriteHermesConfig {
+            target,
+            dry_run,
+            pin_thinking,
+        } => write_hermes_config(config, config_path, target, dry_run, pin_thinking).await,
     }
 }
 
@@ -179,6 +185,96 @@ async fn renew_now(config: &ClientConfig) -> Result<(), ClientError> {
     let response: serde_json::Value =
         call_broker(&broker.socket, &ipc::Request::Renew, wait).await?;
     output::emit_serialized(&response)
+}
+
+/// One JSON document: the catalog the server would answer for this client.
+async fn print_catalog(config: &ClientConfig) -> Result<(), ClientError> {
+    let broker = broker_config(config)?;
+    let response: ipc::CatalogResponse = call_broker(
+        &broker.socket,
+        &ipc::Request::Catalog,
+        Duration::from_secs(30),
+    )
+    .await?;
+    output::emit_serialized(&response.catalog)
+}
+
+/// Merges the catalog into the Hermes config. Prints one JSON summary on
+/// stdout (the client's stdout discipline) and the human diff on stderr.
+async fn write_hermes_config(
+    config: &ClientConfig,
+    config_path: &Path,
+    target: Option<PathBuf>,
+    dry_run: bool,
+    pin_thinking: bool,
+) -> Result<(), ClientError> {
+    let broker = broker_config(config)?;
+    let response: ipc::CatalogResponse = call_broker(
+        &broker.socket,
+        &ipc::Request::Catalog,
+        Duration::from_secs(30),
+    )
+    .await?;
+    let options = hermes_config::Options {
+        target: target.unwrap_or_else(default_hermes_config),
+        vault_config: config_path.to_path_buf(),
+        binary: current_binary(),
+        pin_thinking,
+        dry_run,
+    };
+    let plan = hermes_config::apply(&response.catalog, &options).map_err(|err| match err {
+        hermes_config::Error::Catalog(message) => ClientError::Config(message),
+        other => ClientError::Internal(other.to_string()),
+    })?;
+    let summary = plan.to_json(&options);
+    output::emit_serialized(&summary)?;
+    if !plan.diff.is_empty() {
+        report("");
+        report(&plan.diff);
+    }
+    let target = options.target.display();
+    if dry_run {
+        report(&format!(
+            "Сухой прогон: `{target}` не изменён. {}",
+            if plan.changed {
+                "Выше — что изменилось бы."
+            } else {
+                "Файл уже соответствует каталогу."
+            }
+        ));
+    } else if plan.changed {
+        report(&format!(
+            "Готово. Каталог записан в `{target}`: провайдеры {}. Выбор модели — `hermes model` или /model.",
+            plan.providers.join(", ")
+        ));
+    } else {
+        report(&format!(
+            "`{target}` уже соответствует каталогу — ничего не изменено."
+        ));
+    }
+    if let Some(reason) = &plan.skipped_default {
+        report(&format!(
+            "Модель по умолчанию из каталога не применена: {reason}. Провайдеры и модели записаны, выбор остаётся за вами."
+        ));
+    }
+    Ok(())
+}
+
+/// `$HERMES_HOME/config.yaml`, else `~/.hermes/config.yaml`.
+fn default_hermes_config() -> PathBuf {
+    if let Some(home) = std::env::var_os("HERMES_HOME").filter(|value| !value.is_empty()) {
+        return PathBuf::from(home).join("config.yaml");
+    }
+    dirs::home_dir()
+        .map(|home| home.join(".hermes").join("config.yaml"))
+        .unwrap_or_else(|| PathBuf::from("config.yaml"))
+}
+
+/// The absolute path of this binary, so `key_cmd` keeps working from any cwd.
+fn current_binary() -> String {
+    std::env::current_exe()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| "vault-client".to_string())
 }
 
 async fn call_broker<T: serde::de::DeserializeOwned>(

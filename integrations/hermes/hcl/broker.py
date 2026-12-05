@@ -9,7 +9,11 @@ import sys
 from typing import Any, Mapping, Optional
 
 IPC_VERSION = 1
-MAX_LINE = 64 * 1024
+# Raised from 64 KiB alongside the broker's own limit: `GET /catalog` returns the
+# model catalog, which is metadata bounded by server.yaml and does not fit into
+# 64 KiB for a large deployment. A larger answer than this is an explicit error,
+# never a truncated line.
+MAX_LINE = 256 * 1024
 
 LOGGER = logging.getLogger("hermes.secrets.hcl")
 
@@ -138,6 +142,28 @@ def fetch(
     return {str(key): str(value) for key, value in secrets.items()}
 
 
+def catalog(
+    config: Optional[Mapping[str, Any]] = None,
+    socket_path: Optional[str] = None,
+    timeout: float = 30.0,
+) -> dict:
+    """Returns the client's model catalog (metadata only, no secrets).
+
+    The broker answers with the server's `GET /api/v1/models` document fetched
+    over its live lease, so a revoked lease removes the catalog too. The shape is
+    versioned by the document's own ``version`` field.
+    """
+    path = resolve_socket(config, socket_path)
+    response = request(path, f"GET /catalog?v={IPC_VERSION}", timeout=timeout)
+    if "error" in response:
+        error = response["error"] if isinstance(response["error"], dict) else {}
+        raise BrokerRejected(str(error.get("code", "unknown")))
+    document = response.get("catalog")
+    if not isinstance(document, dict):
+        raise ProtocolError("broker returned a malformed model catalog")
+    return document
+
+
 def activity(
     config: Optional[Mapping[str, Any]] = None,
     socket_path: Optional[str] = None,
@@ -169,12 +195,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     parser.add_argument("--socket", help="broker socket or named pipe path")
     parser.add_argument("--health", action="store_true", help="print broker health instead")
+    parser.add_argument(
+        "--catalog", action="store_true", help="print the model catalog instead"
+    )
     args = parser.parse_args(argv[1:])
 
     path = args.socket or os.environ.get("HCL_BROKER_SOCKET") or DEFAULT_SOCKET
     try:
         if args.health:
             response = request(path, f"GET /health?v={IPC_VERSION}")
+        elif args.catalog:
+            response = request(path, f"GET /catalog?v={IPC_VERSION}")
         else:
             response = request(path, f"GET /secrets?v={IPC_VERSION}")
     except (BrokerUnavailable, ProtocolError) as err:

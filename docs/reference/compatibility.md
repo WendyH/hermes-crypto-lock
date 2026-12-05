@@ -38,7 +38,7 @@ deployed client is a major version change. Additive optional fields are minor.
 
 The plugin uses IPC v1 over a Unix socket or a Windows named pipe. The socket is
 `0600`; the broker and Hermes must run as the same account. The request line is
-limited to 64 KiB.
+limited to 256 KiB (64 KiB before the catalog request was added).
 
 ## OpenCode
 
