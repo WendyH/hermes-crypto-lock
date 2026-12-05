@@ -76,7 +76,7 @@ tags: [acceptance, traceability, tests]
 | AC-57 | Документированная в §5 формы YAML (все ключи каталога и `models_source`) разбирается и валидируется | `catalog_yaml_matches_the_documented_shape` | покрыт |
 | AC-58 | `models_source: catalog\|merge` требует `GET` в `allowed_methods` и модель каталога с этим маршрутом | `models_source_catalog_requires_a_catalog_entry_for_the_route`, `models_source_requires_get_and_version_two` | покрыт |
 | AC-59 | `GET /api/v1/models` требует действующий лиз: без токена и с чужим/отозванным лизом — `401`, с чужого IP — `403` | `catalog_models_endpoint_requires_lease` | покрыт |
-| AC-60 | Ответ каталога содержит модели клиента (id, `context_length`, capabilities, thinking, `base_url` маршрутов) и не содержит ни секрета vault, ни `lease_token` | `catalog_models_endpoint_returns_the_client_catalog` | покрыт |
+| AC-60 | Ответ каталога содержит модели клиента (id, `context_length`, capabilities, thinking, `base_url` маршрутов) и не содержит ни секрета vault, ни `lease_token`; то же верно для строк лога | `catalog_models_endpoint_returns_the_client_catalog`, `catalog_answers_and_logs_carry_no_secret_material` | покрыт |
 | AC-61 | Каталог изолирован по `client_id`: лиз одного тенанта не показывает модели другого | `catalog_models_endpoint_isolates_tenants` | покрыт |
 | AC-62 | `GET <path_prefix>models` при `models_source: catalog` отвечает каталогом локально (только модели этого маршрута) | `catalog_models_path_is_served_locally` | покрыт |
 | AC-63 | При `models_source: upstream` (по умолчанию и для v1-конфигов) открытие списка и обычные вызовы проксируются как раньше | `upstream_models_source_still_proxies`, `proxied_calls_are_unchanged_next_to_the_catalog` | покрыт |

@@ -36,6 +36,35 @@ const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 44_000
 const OTHER_PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), 44_001);
 const SECRET: &str = "sk-catalog-secret-value";
 
+/// Captures `tracing` output so a test can prove what the server logged.
+#[derive(Clone, Default)]
+struct LogSink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl LogSink {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).to_string()
+    }
+}
+
+impl std::io::Write for LogSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
+    type Writer = LogSink;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
 struct Harness {
     _dir: TempDir,
     state: Arc<AppState>,
@@ -609,4 +638,44 @@ async fn proxied_calls_are_unchanged_next_to_the_catalog() {
     assert_eq!(echoed["uri"], "/v1/echo?model=claude-opus-4.6");
     assert_eq!(echoed["authorization"], format!("Bearer {SECRET}"));
     assert_eq!(echoed["body"], r#"{"messages":[]}"#);
+}
+
+#[tokio::test]
+async fn catalog_answers_and_logs_carry_no_secret_material() {
+    let harness = harness().await;
+    let token = issue(&harness, &harness.client_a, SECRET);
+
+    let sink = LogSink::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(sink.clone())
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let (_, _, document) = call(&harness, PEER, models_request(Some(&token))).await;
+    let (_, _, list) = call(
+        &harness,
+        PEER,
+        Request::builder()
+            .method("GET")
+            .uri("/proxy/anthropic/v1/models")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+
+    let logs = sink.text();
+    // The catalog line is logged (so the surface is observable) with metadata only.
+    assert!(
+        logs.contains("model catalog served locally"),
+        "expected a catalog log line, got: {logs}"
+    );
+    for surface in [&document, &list] {
+        let body = String::from_utf8_lossy(surface);
+        assert!(!body.contains(SECRET), "a response leaked the vault secret");
+        assert!(!body.contains(&token), "a response leaked the lease token");
+    }
+    assert!(!logs.contains(SECRET), "a log line leaked the vault secret");
+    assert!(!logs.contains(&token), "a log line leaked the lease token");
 }
