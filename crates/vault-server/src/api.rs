@@ -54,6 +54,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/session/{session_id}/ack", post(ack_session))
         .route("/api/v1/session/{session_id}", delete(cancel_session))
         .route("/api/v1/lease/status", get(lease_status))
+        .route("/api/v1/models", get(catalog_models))
         .route("/api/v1/health", get(health))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
@@ -79,23 +80,78 @@ async fn lease_status(
     ctx: RequestContext,
     headers: HeaderMap,
 ) -> Result<Json<LeaseStatusResponse>, ApiError> {
-    let token = crate::proxy::lease_token(&headers).ok_or_else(|| ApiError::lease_expired(&ctx))?;
+    match lookup_lease(&state, &ctx, peer_ip, &headers)? {
+        LeaseLookup::Active(lease) => Ok(Json(LeaseStatusResponse::Active {
+            expires_at: lease.expires_at,
+        })),
+        LeaseLookup::ExpiredOrRevoked => Ok(Json(LeaseStatusResponse::ExpiredOrRevoked)),
+    }
+}
+
+/// The client's model catalog, for a host that projects it into its own
+/// configuration. Metadata only; the lease is the same one the proxy uses, so
+/// revoking access in Telegram removes the catalog with it.
+///
+/// No secret material and no secret-derived identifiers are rendered: the
+/// answer describes what may be selected, not how it is reached.
+async fn catalog_models(
+    State(state): State<Arc<AppState>>,
+    ClientIp(peer_ip): ClientIp,
+    ctx: RequestContext,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let lease = match lookup_lease(&state, &ctx, peer_ip, &headers)? {
+        LeaseLookup::Active(lease) => lease,
+        LeaseLookup::ExpiredOrRevoked => return Err(ApiError::lease_expired(&ctx)),
+    };
+    let entry =
+        state.registry.load().get(&lease.client_id).ok_or_else(|| {
+            ApiError::client_disabled(&ctx, "client profile is no longer configured")
+        })?;
+    if !entry.config.enabled {
+        return Err(ApiError::client_disabled(
+            &ctx,
+            "client profile is disabled",
+        ));
+    }
+    state.metrics.catalog_served();
+    Ok(Json(crate::catalog::document(
+        &entry,
+        &state.public_base_url(),
+    )))
+}
+
+/// A known lease plus its verdict: `ExpiredOrRevoked` is a normal answer on
+/// `/api/v1/lease/status` (the broker needs it), not an error.
+enum LeaseLookup {
+    Active(Arc<crate::lease::LeaseRecord>),
+    ExpiredOrRevoked,
+}
+
+/// Resolves the lease behind a bearer token, rate-limits it like any other
+/// per-lease call and enforces revocation, expiry and the peer-IP binding.
+/// An unknown token is `401`; a wrong peer address is `403`.
+fn lookup_lease(
+    state: &Arc<AppState>,
+    ctx: &RequestContext,
+    peer_ip: IpAddr,
+    headers: &HeaderMap,
+) -> Result<LeaseLookup, ApiError> {
+    let token = crate::proxy::lease_token(headers).ok_or_else(|| ApiError::lease_expired(ctx))?;
     let token_hash = hash_lease_token(&token);
     state
         .limiters
         .proxy_per_lease
         .check(&hcl_core::base64url::encode(&token_hash))
-        .map_err(|retry| ApiError::rate_limited(&ctx, retry))?;
+        .map_err(|retry| ApiError::rate_limited(ctx, retry))?;
     let lease = state
         .leases
         .get(&token_hash)
-        .ok_or_else(|| ApiError::lease_expired(&ctx))?;
+        .ok_or_else(|| ApiError::lease_expired(ctx))?;
     match lease.check(Utc::now(), peer_ip) {
-        LeaseCheck::Active => Ok(Json(LeaseStatusResponse::Active {
-            expires_at: lease.expires_at,
-        })),
-        LeaseCheck::ExpiredOrRevoked => Ok(Json(LeaseStatusResponse::ExpiredOrRevoked)),
-        LeaseCheck::IpMismatch => Err(ApiError::lease_ip_mismatch(&ctx)),
+        LeaseCheck::Active => Ok(LeaseLookup::Active(lease)),
+        LeaseCheck::ExpiredOrRevoked => Ok(LeaseLookup::ExpiredOrRevoked),
+        LeaseCheck::IpMismatch => Err(ApiError::lease_ip_mismatch(ctx)),
     }
 }
 

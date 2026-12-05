@@ -35,6 +35,7 @@ pub struct Metrics {
     approval_latency: Histogram,
     vault_decrypt_errors: AtomicU64,
     telegram_send_errors: [AtomicU64; TELEGRAM_KINDS.len()],
+    catalog_served: AtomicU64,
 }
 
 impl Metrics {
@@ -64,6 +65,12 @@ impl Metrics {
         if let Some(index) = TELEGRAM_KINDS.iter().position(|s| *s == kind) {
             self.telegram_send_errors[index].fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// One model-catalog answer, on either surface (`/api/v1/models` or a
+    /// locally served `<path_prefix>models`).
+    pub fn catalog_served(&self) {
+        self.catalog_served.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn render(&self) -> String {
@@ -122,6 +129,13 @@ impl Metrics {
                 self.telegram_send_errors[index].load(Ordering::Relaxed)
             ));
         }
+
+        out.push_str("# HELP hcl_model_catalog_served_total Model catalog answers served.\n");
+        out.push_str("# TYPE hcl_model_catalog_served_total counter\n");
+        out.push_str(&format!(
+            "hcl_model_catalog_served_total {}\n",
+            self.catalog_served.load(Ordering::Relaxed)
+        ));
         out
     }
 }
@@ -136,11 +150,13 @@ mod tests {
         metrics.session_created();
         metrics.session_terminal("denied");
         metrics.telegram_send_error("unavailable");
+        metrics.catalog_served();
         metrics.approval_latency(Duration::from_millis(750));
         let text = metrics.render();
         assert!(text.contains("hcl_sessions_created_total 1"));
         assert!(text.contains("hcl_sessions_terminal_total{state=\"denied\"} 1"));
         assert!(text.contains("hcl_telegram_send_errors_total{kind=\"unavailable\"} 1"));
+        assert!(text.contains("hcl_model_catalog_served_total 1"));
         assert!(text.contains("hcl_session_approval_latency_seconds_bucket{le=\"1\"} 1"));
         assert!(text.contains("hcl_session_approval_latency_seconds_count 1"));
     }

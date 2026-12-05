@@ -16,6 +16,7 @@ use axum::routing::any;
 use axum::Router;
 use chrono::Utc;
 use futures_util::StreamExt;
+use hcl_config::ModelsSource;
 use hcl_core::token::hash_lease_token;
 use secrecy::ExposeSecret;
 use tracing::{error, info, warn};
@@ -104,6 +105,16 @@ async fn proxy_request(
         .proxy_per_lease
         .check(&hcl_core::base64url::encode(&lease.token_hash))
         .map_err(|retry| ApiError::rate_limited(&ctx, retry))?;
+
+    // Model discovery: when the route declares a catalog source, the answer is
+    // built locally instead of reaching the upstream. `upstream` (the default)
+    // keeps the pass-through behaviour byte for byte.
+    if parts.method == axum::http::Method::GET
+        && route.models_source != ModelsSource::Upstream
+        && normalized_path == crate::catalog::models_path(route)
+    {
+        return Ok(crate::catalog::route_models(&state, &lease, &entry, &route_name, route).await);
+    }
 
     let mut url = route
         .upstream_url
