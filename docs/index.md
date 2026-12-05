@@ -42,6 +42,9 @@ You run an AI agent and an administrator has already set up the vault server.
 - [Configuration](engineering/configuration.md)
 - [Client CLI and exit codes](engineering/client-cli.md)
 - [Hermes integration](engineering/hermes-integration.md)
+- [Model catalog and thinking plan](engineering/model-catalog-plan.md) — how models
+  and thinking are configured in Hermes Agent, four architecture options, and the
+  recommended phased plan
 - [OpenCode integration](engineering/integrations/opencode.md)
 - [ThinkRail integration](engineering/integrations/thinkrail.md)
 - [Development](engineering/development.md)
