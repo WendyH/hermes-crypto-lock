@@ -1663,6 +1663,63 @@ broker:
         assert!(err.contains("must not exceed context_length"), "{err}");
     }
 
+    fn example_config(name: &str) -> ServerConfig {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("deploy")
+            .join(name);
+        let raw =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        serde_yaml::from_str(&raw).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    #[test]
+    fn the_v1_example_file_still_parses() {
+        let config = example_config("server.example.yaml");
+        assert_eq!(config.version, 1);
+        assert!(config
+            .clients
+            .iter()
+            .all(|client| client.model_catalog.is_none()));
+        assert!(config.clients.iter().all(|client| client
+            .proxy_routes
+            .values()
+            .all(|route| route.models_source == ModelsSource::Upstream)));
+    }
+
+    #[test]
+    fn the_v2_example_file_parses_with_a_catalog() {
+        let config = example_config("server.example.v2.yaml");
+        assert_eq!(config.version, 2);
+        let catalog = config
+            .clients
+            .first()
+            .and_then(|client| client.model_catalog.as_ref())
+            .expect("the v2 example declares a catalog");
+        assert_eq!(catalog.models.len(), 4);
+        assert_eq!(catalog.default_model.as_deref(), Some("gpt-6-sol"));
+        assert_eq!(
+            config.clients[0].proxy_routes["openai"].models_source,
+            ModelsSource::Catalog
+        );
+        assert_eq!(
+            config.clients[0].proxy_routes["anthropic"].models_source,
+            ModelsSource::Merge
+        );
+        assert_eq!(
+            catalog.model("claude-opus-4.6").unwrap().upstream_id(),
+            "claude-opus-4-6"
+        );
+        assert!(catalog
+            .model("claude-opus-4.6")
+            .unwrap()
+            .thinking
+            .as_ref()
+            .is_some_and(|thinking| thinking.wire == ThinkingWire::ExtraBodyReasoning));
+        // The documented "no thinking -> reasoning: false" default.
+        assert!(!catalog.model("gpt-6-mini").unwrap().supports_reasoning());
+    }
+
     #[test]
     fn catalog_yaml_matches_the_documented_shape() {
         let dir = tempfile::tempdir().unwrap();

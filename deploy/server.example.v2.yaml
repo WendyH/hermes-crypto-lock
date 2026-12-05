@@ -1,0 +1,137 @@
+# Hermes Crypto Lock — server.yaml, schema version 2 (model catalog)
+#
+# Opt-in example: the same file as `server.example.yaml` (version 1) plus the
+# per-client model catalog. Nothing here is required — a version 1 file keeps
+# working exactly as before.
+#
+# What the catalog buys you (phase 1 of docs/engineering/model-catalog-plan.md):
+#   * GET /api/v1/models                  -> the client's catalog as metadata,
+#                                            behind a live lease;
+#   * GET /proxy/<route>/v1/models        -> answered by the server instead of the
+#                                            upstream when the route says
+#                                            `models_source: catalog|merge`, in
+#                                            the OpenAI shape Hermes' model picker
+#                                            probes (`{"data":[{"id": ...}]}`).
+#
+# Body inspection (`reject_unknown_models`) is phase 3: in this version the flag is
+# published in the catalog document and nothing else.
+#
+# Validation is deliberate and loud: duplicate ids, an unknown `route`, a zero
+# `context_length`, `max_output_tokens > context_length`, a `default_model` outside
+# the list, or a thinking level outside Hermes' vocabulary all exit with code 2 and
+# the offending field path. `models_source: catalog|merge` also requires `GET` in
+# that route's `allowed_methods`.
+
+version: 2
+
+public_base_url: "https://vault.example.com:8443"
+bind: "0.0.0.0:8443"
+metrics_bind: "127.0.0.1:9101"
+
+tls:
+  cert_path: "/etc/hermes-crypto-lock/tls/fullchain.pem"
+  key_path: "/etc/hermes-crypto-lock/tls/privkey.pem"
+  min_protocol: "tls13"
+
+telegram_shared_bot_token: "123456789:REPLACE_WITH_BOT_TOKEN"
+
+limits:
+  init_per_minute_per_client: 10
+  status_per_minute_per_client: 60
+  init_per_minute_per_ip: 20
+  proxy_per_minute_per_lease: 300
+
+clients:
+  - client_id: "hermes-win-prod-01"
+    description: "Windows Server 2019, DC-01"
+    auth_token_hash: "blake3$0000000000000000000000000000000000000000000000000000000000000000"
+    vault_file_path: "/var/lib/hermes-crypto-lock/vaults/hermes-win-prod-01.vault"
+    telegram:
+      mode: shared
+      chat_id: -1001234567890
+      message_thread_id: 42
+    approver_ids: [111111111]
+    allowed_cidrs: ["203.0.113.0/24"]
+    max_pending_sessions: 1
+    session_ttl_seconds: 120
+    lease_ttl_seconds: 28800
+    bind_lease_to_peer_ip: true
+    proxy_routes:
+      openai:
+        upstream_url: "https://api.openai.com"
+        secret_key: "OPENAI_API_KEY"
+        inject_header: "Authorization"
+        inject_format: "Bearer {secret}"
+        path_prefix: "/v1/"
+        allowed_methods: ["GET", "POST"]
+        # Answer GET /proxy/openai/v1/models from the catalog below instead of
+        # asking OpenAI. `upstream` (the default) keeps the old pass-through.
+        models_source: catalog
+      anthropic:
+        upstream_url: "https://api.anthropic.com"
+        secret_key: "ANTHROPIC_API_KEY"
+        inject_header: "x-api-key"
+        inject_format: "{secret}"
+        path_prefix: "/v1/"
+        allowed_methods: ["GET", "POST"]
+        # Catalog first, then whatever additional ids Anthropic reports. If the
+        # upstream is down, discovery still answers from the catalog.
+        models_source: merge
+    # Metadata only: no secret values, no new vault keys. Every `secret_key`
+    # still comes from the vetting route above and from the vault.
+    model_catalog:
+      label: "HCL"                    # provider name a human sees (default: HCL)
+      default_model: "gpt-6-sol"      # must be one of models[].id
+      reject_unknown_models: true     # phase 3 switch; published now
+      models:
+        - id: "gpt-6-sol"             # exactly what the agent puts into `model`
+          route: openai               # must exist in proxy_routes
+          display_name: "GPT-6 Sol"
+          api_mode: chat_completions  # chat_completions | anthropic_messages | codex_responses
+          context_length: 272000      # total window; drives history compression
+          max_output_tokens: 64000    # must not exceed context_length
+          capabilities: { vision: true, tools: true, reasoning: true }
+          thinking:
+            # Exactly Hermes' vocabulary (`VALID_REASONING_EFFORTS`) plus `none`.
+            supported: ["none", "low", "medium", "high", "xhigh", "max"]
+            default: "medium"         # must be listed in supported
+            wire: reasoning_effort    # where the level travels in the request body
+        - id: "claude-opus-4.6"
+          route: anthropic
+          # Upstream spells it differently; the catalog id stays stable.
+          upstream_model: "claude-opus-4-6"
+          display_name: "Claude Opus 4.6"
+          api_mode: chat_completions
+          context_length: 200000
+          max_output_tokens: 32000
+          capabilities: { vision: true, tools: true }
+          thinking:
+            supported: ["none", "low", "medium", "high", "xhigh", "max"]
+            default: "medium"
+            # Anthropic-wire relays usually carry the level here, not top-level.
+            wire: extra_body.reasoning
+        - id: "gpt-6-mini"
+          route: openai
+          context_length: 128000
+          # No `thinking` and no explicit `capabilities.reasoning` -> served as
+          # `reasoning: false`, so a host can skip the effort step for it.
+        - id: "tenant-b-finetune"
+          route: openai
+          context_length: 32768
+          # `merge` on the `openai` route lists upstream-only models after this
+          # one; ids already listed here are not duplicated.
+    enabled: true
+
+  - client_id: "hermes-mac-design"
+    auth_token_hash: "blake3$1111111111111111111111111111111111111111111111111111111111111111"
+    vault_file_path: "/var/lib/hermes-crypto-lock/vaults/hermes-mac-design.vault"
+    telegram:
+      mode: dedicated
+      bot_token: "987654321:REPLACE_WITH_DEDICATED_BOT_TOKEN"
+      chat_id: 222222222
+    approver_ids: [222222222]
+    max_pending_sessions: 1
+    session_ttl_seconds: 90
+    lease_ttl_seconds: 14400
+    # No model_catalog: GET /api/v1/models answers with an empty `models` array and
+    # the route list, and /models keeps passing through to the upstream.

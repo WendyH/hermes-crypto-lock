@@ -92,6 +92,51 @@ sudo bash deploy/install-server.sh --binary-dir target/release --version 1.2.0
   `lease_ttl_seconds` (300..86400), `bind_lease_to_peer_ip`, `proxy_routes`;
   `enabled: false` временно отключает клиента.
 
+### Каталог моделей (необязательно, `version: 2`)
+
+Список моделей можно объявить на сервере, а не собирать руками в конфиге Hermes
+на каждом хосте. Формат — `deploy/server.example.v2.yaml`;
+план и границы — [`model-catalog-plan.md`](../engineering/model-catalog-plan.md).
+
+```yaml
+version: 2                     # v1 продолжает работать без изменений
+clients:
+  - client_id: "hermes-win-prod-01"
+    proxy_routes:
+      openai:
+        # ... прежние поля ...
+        allowed_methods: ["GET", "POST"]
+        models_source: catalog   # GET /proxy/openai/v1/models отвечает сервер
+    model_catalog:
+      default_model: "gpt-6-sol"
+      models:
+        - id: "gpt-6-sol"         # ровно то, что Hermes пишет в `model`
+          route: openai
+          context_length: 272000
+          thinking:
+            supported: ["none", "low", "medium", "high", "xhigh", "max"]
+            default: "medium"
+            wire: reasoning_effort
+```
+
+Что это даёт уже сейчас:
+
+- `GET /api/v1/models` по лизу отдаёт каталог клиента (проверить вручную:
+  `curl -H "x-hcl-lease-token: $lease" https://<server>/api/v1/models`);
+- при `models_source: catalog|merge` штатный пикер моделей Hermes видит список
+  из каталога: `GET https://<server>/proxy/openai/v1/models` отвечает
+  `{"data":[{"id":"gpt-6-sol"}]}` и в интернет не ходит.
+
+Проверка конфига по-прежнему одна:
+
+```bash
+hcl-server --config /etc/hermes-crypto-lock/server.yaml check
+```
+
+Дубли `id`, неизвестный `route`, `context_length: 0`, уровень thinking вне
+словаря Hermes или `models_source` без `GET` в `allowed_methods` — код `2` с путём
+поля.
+
 TLS-файлы должны быть доступны пользователю сервиса:
 
 ```bash

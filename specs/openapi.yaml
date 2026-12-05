@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hermes Crypto Lock — Session & Secretless Egress Proxy API
-  version: 1.0.0
+  version: 1.1.0
   summary: Выдача секретов с подтверждением в Telegram и проксирование внешних API
   description: |
     Wire-контракт для vault-client и Hermes Agent. Шифрование конверта выполняется
@@ -163,6 +163,15 @@ paths:
         авторизации на реальный секрет из vault и проксирует запрос/ответ
         (включая `text/event-stream`). Метод должен быть в `allowed_methods`
         маршрута; иначе — `403 route_not_allowed`.
+
+        Исключение — открытие каталога моделей: если у маршрута задан
+        `models_source: catalog|merge`, то `GET <path_prefix>models`
+        (`/v1/models` при `path_prefix: /v1/`) отвечает сам сервер, в
+        OpenAI-совместимой форме `{"object":"list","data":[{"id": ...}]}`,
+        не обращаясь к upstream. Требование `GET` в `allowed_methods` при этом
+        проверяется валидацией конфига. При `models_source: upstream` (значение
+        по умолчанию) запрос уходит в upstream без изменений. **Тело запроса
+        сервер не читает и не переписывает** — это остаётся фазе 3.
       security:
         - leaseBearerAuth: []
       responses:
@@ -219,6 +228,42 @@ paths:
                 $ref: '#/components/schemas/LeaseStatus'
         '401':
           $ref: '#/components/responses/InvalidCredentials'
+        '403':
+          $ref: '#/components/responses/ProxyForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/models:
+    get:
+      operationId: catalogModels
+      summary: Каталог моделей клиента (метаданные)
+      description: |
+        Отдаёт `model_catalog` профиля из `server.yaml`: маршруты (с готовыми
+        `base_url` прокси), модели с окном контекста и возможностями, словарь
+        уровней thinking и куда уровень уходит в теле запроса.
+
+        Только метаданные: значений секретов, ключей vault и производных от них
+        идентификаторов в ответе нет — документ описывает, **что** можно выбрать,
+        а не **как** до него дойти. Требуется действующий лиз (тот же, что у
+        прокси); отзыв в Telegram убирает и каталог. Если каталог не объявлен,
+        ответ `200` с пустым `models` и списком маршрутов: клиент видит, что
+        каталога ещё нет.
+      security:
+        - leaseBearerAuth: []
+      responses:
+        '200':
+          description: Каталог клиента (возможно пустой)
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelCatalog'
+        '401':
+          $ref: '#/components/responses/LeaseExpired'
         '403':
           $ref: '#/components/responses/ProxyForbidden'
         '429':
@@ -610,6 +655,119 @@ components:
           contentEncoding: base64url
           minLength: 2
           description: Шифротекст вместе с 16-байтным тегом GCM
+
+    ModelCatalog:
+      type: object
+      additionalProperties: false
+      required: [version, label, reject_unknown_models, routes, models]
+      properties:
+        version:
+          type: integer
+          const: 1
+          description: Версия формы документа
+        label:
+          type: string
+          maxLength: 32
+          description: Имя провайдера для человека; `HCL`, если не задано
+        default_model:
+          type: [string, 'null']
+          description: Модель по умолчанию из `model_catalog.default_model`
+        reject_unknown_models:
+          type: boolean
+          description: |
+            Флаг из конфига. В фазе 1 только публикуется: проверка `model` на
+            пути прокси — фаза 3.
+        routes:
+          type: array
+          items:
+            $ref: '#/components/schemas/CatalogRoute'
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/CatalogModel'
+
+    CatalogRoute:
+      type: object
+      additionalProperties: false
+      required: [name, base_url, path_prefix, models_source]
+      properties:
+        name:
+          type: string
+          pattern: '^[a-z0-9_-]{2,32}$'
+        base_url:
+          type: string
+          format: uri
+          description: Готовый `base_url` прокси этого маршрута
+        path_prefix:
+          type: string
+        models_source:
+          type: string
+          enum: [upstream, catalog, merge]
+
+    CatalogModel:
+      type: object
+      additionalProperties: false
+      required: [id, route, context_length, capabilities]
+      properties:
+        id:
+          type: string
+          maxLength: 96
+          description: Ровно то, что агент кладёт в поле `model` запроса
+        route:
+          type: string
+          description: Ключ `proxy_routes`, через который обслуживается модель
+        upstream_model:
+          type: [string, 'null']
+          description: Id для upstream, если он отличается от `id`
+        display_name:
+          type: [string, 'null']
+        api_mode:
+          type: [string, 'null']
+          enum: [chat_completions, anthropic_messages, codex_responses, null]
+        context_length:
+          type: integer
+          minimum: 1
+          description: Полное окно контекста (вход + выход)
+        max_output_tokens:
+          type: [integer, 'null']
+          minimum: 1
+        capabilities:
+          type: object
+          additionalProperties: false
+          required: [vision, tools, reasoning]
+          properties:
+            vision:
+              type: boolean
+            tools:
+              type: boolean
+            reasoning:
+              type: boolean
+              description: |
+                Явный флаг `capabilities.reasoning`, иначе — «каталог объявляет
+                уровни thinking для этой модели»
+        thinking:
+          $ref: '#/components/schemas/ModelThinking'
+
+    ModelThinking:
+      type: object
+      additionalProperties: false
+      required: [supported, wire]
+      properties:
+        supported:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum: [none, minimal, low, medium, high, xhigh, max, ultra]
+        default:
+          type: [string, 'null']
+          description: Обязан входить в `supported`
+        wire:
+          type: string
+          enum: [reasoning_effort, extra_body.reasoning, extra_body.thinking, none]
+          description: |
+            Куда уровень уходит в теле запроса. Сервер его не переписывает:
+            это подсказка клиенту для проекции в его конфиг.
 
     ErrorEnvelope:
       type: object

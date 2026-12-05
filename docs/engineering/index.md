@@ -11,7 +11,7 @@ review the threat model. The user-facing path starts at
 2. [Architecture](architecture.md) — components, trust boundaries, data flow.
 3. [Threat model](threat-model.md) — 13 threats, mechanisms, residual risk.
 4. [Crypto protocol](crypto-protocol.md) — X25519, HKDF, AES-GCM, `HCL1`.
-5. [API](api.md) — seven operations, including the catch-all proxy.
+5. [API](api.md) — eight operations, including the catch-all proxy.
 6. [Configuration](configuration.md) — `server.yaml` and `vault.yaml`.
 7. [Client CLI](client-cli.md) — modes, stdout discipline, exit codes.
 

@@ -66,6 +66,22 @@ tags: [acceptance, traceability, tests]
 | AC-26 | Отзыв во время SSE-стрима закрывает поток | `revoked_lease_resets_an_open_stream` | покрыт |
 | AC-27 | Лимит `proxy_per_minute_per_lease` соблюдается, `429` содержит `Retry-After` | `allows_up_to_the_limit_then_reports_retry` | покрыт |
 
+## Каталог моделей
+
+| ID | Критерий | Проверка | Статус |
+| --- | --- | --- | --- |
+| AC-54 | `version: 1` продолжает грузиться без изменений; `version: 2` с валидным каталогом проходит; каталог или `models_source` в `version: 1` — `exit 2` с путём поля | `valid_server_config_passes`, `catalog_config_passes_on_version_two`, `catalog_requires_version_two`, `models_source_requires_get_and_version_two` | покрыт |
+| AC-55 | Каталог валидируется строго: дубль `id`, несуществующий `route`, `context_length = 0`, `max_output_tokens > context_length`, `default_model` вне каталога | `catalog_rejects_duplicate_id`, `catalog_requires_known_route`, `catalog_rejects_zero_context_length`, `catalog_rejects_oversized_output_window`, `catalog_default_model_must_exist` | покрыт |
+| AC-56 | Словарь thinking — словарь Hermes: незнакомый уровень и `thinking.default` вне `supported` — ошибка конфигурации | `catalog_rejects_unknown_effort`, `catalog_thinking_default_must_be_supported` | покрыт |
+| AC-57 | Документированная в §5 формы YAML (все ключи каталога и `models_source`) разбирается и валидируется | `catalog_yaml_matches_the_documented_shape` | покрыт |
+| AC-58 | `models_source: catalog\|merge` требует `GET` в `allowed_methods` и модель каталога с этим маршрутом | `models_source_catalog_requires_a_catalog_entry_for_the_route`, `models_source_requires_get_and_version_two` | покрыт |
+| AC-59 | `GET /api/v1/models` требует действующий лиз: без токена и с чужим/отозванным лизом — `401`, с чужого IP — `403` | `catalog_models_endpoint_requires_lease` | покрыт |
+| AC-60 | Ответ каталога содержит модели клиента (id, `context_length`, capabilities, thinking, `base_url` маршрутов) и не содержит ни секрета vault, ни `lease_token` | `catalog_models_endpoint_returns_the_client_catalog` | покрыт |
+| AC-61 | Каталог изолирован по `client_id`: лиз одного тенанта не показывает модели другого | `catalog_models_endpoint_isolates_tenants` | покрыт |
+| AC-62 | `GET <path_prefix>models` при `models_source: catalog` отвечает каталогом локально (только модели этого маршрута) | `catalog_models_path_is_served_locally` | покрыт |
+| AC-63 | При `models_source: upstream` (по умолчанию и для v1-конфигов) открытие списка и обычные вызовы проксируются как раньше | `upstream_models_source_still_proxies`, `proxied_calls_are_unchanged_next_to_the_catalog` | покрыт |
+| AC-64 | `models_source: merge` отдаёт модели каталога и дополнительные модели upstream; при недоступном upstream деградирует в каталог, не в ошибку | `merge_models_source_combines_catalog_and_upstream`, `merge_degrades_to_the_catalog_when_the_upstream_fails` | покрыт |
+
 ## Контракт клиента
 
 | ID | Критерий | Проверка | Статус |

@@ -5,6 +5,24 @@
 
 ## [Unreleased]
 
+### Добавлено
+
+- **Каталог моделей на сервере (`version: 2` конфига).** У профиля клиента появился
+  необязательный блок `model_catalog` (`label`, `default_model`, `reject_unknown_models`,
+  `models[]` с `route`, `upstream_model`, `api_mode`, `context_length`,
+  `max_output_tokens`, `capabilities`, `thinking`), а у маршрута —
+  `models_source: upstream|catalog|merge` (по умолчанию `upstream`, то есть прежнее
+  поведение). `GET /api/v1/models` отдаёт каталог по действующему лизу, а
+  `GET <path_prefix>models` при `catalog|merge` отвечает локально в
+  OpenAI-совместимой форме `{"data":[{"id": …}]}` — ровно то, что опрашивает
+  пикер моделей Hermes. Только метаданные: значений секретов в ответах нет, тело
+  запроса к прокси не читается и не переписывается.
+- `version: 1` в `server.yaml` продолжает грузиться без изменений; каталог или
+  `models_source` в v1-файле — `exit 2` с путём поля.
+- Пример `deploy/server.example.v2.yaml`; валидация каталога (уникальные `id`,
+  известный `route`, `context_length > 0`, словарь уровней thinking Hermes) и
+  метрика `hcl_model_catalog_served_total`.
+
 ## [1.2.0] — 2026-12-03
 
 ### Изменено

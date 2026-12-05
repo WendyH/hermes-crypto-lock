@@ -16,12 +16,29 @@ both with different values is `400 invalid_request`.
 | `POST` | `/session/{session_id}/ack` | confirm receipt, destroy the envelope |
 | `DELETE` | `/session/{session_id}` | cancel a pending session |
 | `GET` | `/lease/status` | check a lease by token |
+| `GET` | `/models` | the client's model catalog (metadata, lease required) |
 | `GET` | `/health` | liveness, no auth |
 | `ANY` | `/proxy/{route}/{*path}` | egress proxy, lease token required |
 
 The proxy is a catch-all: the path may contain several segments. The configured
 `allowed_methods` and `path_prefix` decide whether a request is accepted. A
 method outside the list is `403 route_not_allowed`, not `405`.
+
+## Model catalog
+
+`GET /models` returns what the tenant may select, never how it is reached:
+routes with their ready-made proxy `base_url`, and each model's id, context
+window, capabilities and thinking vocabulary. It requires a live lease, so a
+Telegram revoke removes the catalog with the proxy access. With no
+`model_catalog` configured it answers `200` with an empty `models` array.
+
+A route that sets `models_source: catalog` (or `merge`) also answers
+`GET <path_prefix>models` locally — `/proxy/openai/v1/models` for
+`path_prefix: /v1/` — in the OpenAI shape `{"data":[{"id": …}]}` that Hermes'
+model picker probes. `merge` asks the upstream first and falls back to the
+catalog when it fails; the default `upstream` keeps passing the request through.
+The request body is never read or rewritten, so a wrong `model` still reaches
+the upstream as before.
 
 ## Session states
 

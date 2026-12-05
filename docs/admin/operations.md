@@ -27,10 +27,24 @@ python3 -c "import os,base64; print(base64.b64encode(os.urandom(32)).decode())"
 
 ```bash
 cp deploy/server.example.yaml /etc/hermes-crypto-lock/server.yaml
+# нужен каталог моделей на сервере — берите version: 2:
+# cp deploy/server.example.v2.yaml /etc/hermes-crypto-lock/server.yaml
 ```
 
 Замени: `public_base_url`, пути TLS, токен общего бота, `approver_ids`, `chat_id`,
 `allowed_cidrs`, пути vault. `auth_token_hash` появится на шаге 3.
+
+### Версия схемы и откат
+
+- `version: 1` — прежний формат; работает без изменений.
+- `version: 2` — то же самое плюс необязательные `model_catalog` и
+  `models_source`. Без них v2 ничем не отличается от v1 по поведению.
+- `version: 1` вместе с полями каталога — `exit 2` с путём поля: «каталог,
+  который никто не читает» получить молча нельзя.
+- Откат на сервер 1.2.0: старый бинарь не знает новых ключей и отвергнет
+  v2-файл при разборе. Держите копию v1-конфига рядом
+  (`server.yaml.v1`) и перед откатом верните её на место; каталог — это
+  метаданные, поэтому откат ничего не ломает и не требует перевыпуска лизов.
 
 ## 3. Профиль и токен
 

@@ -19,6 +19,9 @@ format at `/metrics`:
 - `hcl_session_approval_latency_seconds` (histogram)
 - `hcl_vault_decrypt_errors_total`
 - `hcl_telegram_send_errors_total{kind}`
+- `hcl_model_catalog_served_total` — catalog answers served, on both surfaces
+  (`GET /api/v1/models` and a locally answered `GET <path_prefix>models`). A
+  flat or zero counter with a configured catalog means hosts never discover it.
 
 A scrape config:
 

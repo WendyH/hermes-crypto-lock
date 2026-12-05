@@ -14,7 +14,8 @@ This folder is a self-contained build. Full documentation:
 | `deploy/install-client.ps1` | Windows client installer (needs `install-helpers.ps1`) |
 | `deploy/systemd/` | systemd units; `.in` files are filled by the installer |
 | `deploy/windows/` | scheduled-task registration for the broker |
-| `deploy/server.example.yaml` | server config reference |
+| `deploy/server.example.yaml` | server config reference (schema `version: 1`) |
+| `deploy/server.example.v2.yaml` | the same with a per-client model catalog (schema `version: 2`) |
 | `deploy/vault.example.yaml` | client/broker config reference |
 | `integrations/hermes/` | Hermes secret-source plugin |
 | `README.md` | project overview |

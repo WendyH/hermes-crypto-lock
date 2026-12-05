@@ -10,6 +10,12 @@
 [`specs/configuration.md`](../../specs/configuration.md), wire-контракт — в
 [`specs/openapi.yaml`](../../specs/openapi.yaml).
 
+**Статус:** вариант B принят; фаза 1 выполнена (`7ce02ab`, `7217870`), фазы 2–3
+не начаты. Реализованное поведение описано в
+[`specs/configuration.md`](../../specs/configuration.md) и
+[`specs/openapi.yaml`](../../specs/openapi.yaml) 1.1.0 — они старше этого плана,
+если расходятся.
+
 ## 1. Что требуется
 
 | # | Требование | Что это значит на практике |
@@ -430,23 +436,39 @@ wire-контракта, то есть ослабляет главный инв�
 
 ## 8. План по фазам
 
-### Фаза 1. Каталог как данные (сервер, без инспекции тела)
+### Фаза 1. Каталог как данные (сервер, без инспекции тела) — выполнена
+
+**Сделано:** `7ce02ab` (схема `model_catalog` и `models_source` в `hcl-config`
+со строгой валидацией и версионным гейтом) и `7217870` (`GET /api/v1/models`,
+локальный ответ на `GET <prefix>models`, метрика `hcl_model_catalog_served_total`).
+Статус в спеках и документации — в том же изменении.
 
 - Схема `model_catalog` в `hcl-config` (+валидация: уникальные `id`, существующий
-  `route`, `context_length > 0`, `supported ⊆ {"none"} ∪ VALID_REASONING_EFFORTS`,
-  `reject_unknown_models` по умолчанию `true`; `version: 1` + каталог → `exit 2`).
+  `route`, `context_length > 0`, `max_output_tokens <= context_length`,
+  `default_model ∈ models[].id`, `supported ⊆ {"none"} ∪ VALID_REASONING_EFFORTS`,
+  `thinking.default ∈ supported`, `reject_unknown_models` по умолчанию `true`;
+  `version: 1` + каталог → `exit 2`).
 - `GET /api/v1/models` (leaseBearer) + перехват `GET <prefix>models` по флагу
-  `models_source: catalog|upstream|merge` (по умолчанию `catalog`).
-- `specs/openapi.yaml` → 1.1.0 (аддитивно), `deploy/server.example.yaml` (v2-пример
-  рядом с v1), `specs/configuration.md`, `docs/admin/*`.
+  `models_source: catalog|upstream|merge` (по умолчанию `upstream` — прежнее
+  поведение; `catalog`/`merge` требуют `GET` в `allowed_methods` и модель
+  каталога с этим `route`).
+- `specs/openapi.yaml` → 1.1.0 (аддитивно), `deploy/server.example.v2.yaml`
+  рядом с v1, `specs/configuration.md`, `specs/acceptance.md` (AC-54…AC-64),
+  `docs/admin/{install,operations}.md`.
+- Отступления от эскиза §5, принятые при реализации (в пользу совместимости):
+  `models_source` по умолчанию `upstream`, а не `catalog` — иначе v1-конфиг с
+  каталогом молча поменял бы ответ `/models`; пример называется
+  `server.example.v2.yaml`, чтобы существующий `server.example.yaml` остался
+  байт-в-байт v1 и установщик ничего не менял; `label`/`display_name` допускают
+  не-ASCII (только без управляющих символов).
 - **Готово, когда:** v1-конфиг грузится без изменений; v2-конфиг с каталогом
   проходит `exit 0`, а с дублем `id` или несуществующим `route` — `exit 2` с
   указанием поля; `GET /api/v1/models` с лизом отдаёт каталог, без лиза — `401`;
   `GET /proxy/<route>/v1/models` возвращает `data[].id` из каталога; тесты
-  `valid_server_config_passes` (v1 и v2), новый `catalog_rejects_unknown_model`
-  (пока на уровне валидации) и `catalog_models_endpoint_requires_lease` зелёные;
-  `AGENTS`-независимая проверка: `git grep -c model_catalog` покрывает схему,
-  эндпоинт и пример.
+  `valid_server_config_passes` (v1), `catalog_config_passes_on_version_two`,
+  `catalog_rejects_duplicate_id`, `catalog_requires_known_route`,
+  `catalog_rejects_unknown_effort` и `catalog_models_endpoint_requires_lease`
+  зелёные. Всё перечисленное проверено в `7ce02ab` и `7217870`.
 
 ### Фаза 2. Проекция в Hermes и переключение thinking
 

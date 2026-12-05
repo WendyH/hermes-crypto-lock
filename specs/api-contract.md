@@ -10,7 +10,9 @@ tags: [api, openapi, http]
 
 # API-контракт
 
-Семь операций (управление сессией выдачи + Secretless Egress Proxy + состояние лиза + health), один формат ошибки, base64url во всех бинарных полях. Контракт описывает только провод: смысл полей и их криптографическая роль — в `hcl-crypto-protocol`, допустимые значения конфигурации — в `hcl-configuration`.
+Восемь операций (управление сессией выдачи + Secretless Egress Proxy + состояние лиза + каталог моделей + health), один формат ошибки, base64url во всех бинарных полях. Контракт описывает только провод: смысл полей и их криптографическая роль — в `hcl-crypto-protocol`, допустимые значения конфигурации — в `hcl-configuration`.
+
+`GET /api/v1/models` появился в 1.1.0 аддитивно: каталог моделей клиента, только метаданные и только по действующему лизу. Его поля описаны в `specs/openapi.yaml`, чтобы не держать вторую копию схемы.
 
 ## OpenAPI 3.1
 
@@ -66,6 +68,7 @@ tags: [api, openapi, http]
 | `status` | 60/мин | `client_id` | `429 rate_limited` |
 | `/proxy/*` | 300/мин (`proxy_per_minute_per_lease`) | `lease_id` | `429 rate_limited` |
 | `/lease/status` | тот же счётчик `proxy_per_minute_per_lease` | `lease_id` | `429 rate_limited` |
+| `/models` | тот же счётчик `proxy_per_minute_per_lease` | `lease_id` | `429 rate_limited` |
 | Параллельные сессии | `max_pending_sessions` (1) | `client_id` | `409 session_already_pending` |
 
 Ответ `429` содержит `Retry-After`; клиент делает не более одного повтора на запрос, после чего завершается с кодом сетевой ошибки.

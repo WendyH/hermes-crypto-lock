@@ -26,7 +26,7 @@ tags: [config, serde, operations]
 ## Конфиг сервера
 
 ```yaml
-version: 1
+version: 2
 
 public_base_url: "https://vault.example.com:8443"
 bind: "0.0.0.0:8443"
@@ -68,6 +68,7 @@ clients:
         inject_format: "Bearer {secret}"
         path_prefix: "/v1/"
         allowed_methods: ["GET", "POST"]
+        models_source: catalog
       anthropic:
         upstream_url: "https://api.anthropic.com"
         secret_key: "ANTHROPIC_API_KEY"
@@ -75,6 +76,30 @@ clients:
         inject_format: "{secret}"
         path_prefix: "/v1/"
         allowed_methods: ["POST"]
+    model_catalog:
+      label: "HCL"
+      default_model: "gpt-6-sol"
+      reject_unknown_models: true
+      models:
+        - id: "gpt-6-sol"
+          route: openai
+          display_name: "GPT-6 Sol"
+          api_mode: chat_completions
+          context_length: 272000
+          max_output_tokens: 64000
+          capabilities: { vision: true, tools: true, reasoning: true }
+          thinking:
+            supported: ["none", "low", "medium", "high", "xhigh", "max"]
+            default: "medium"
+            wire: reasoning_effort
+        - id: "claude-opus-4.6"
+          route: anthropic
+          upstream_model: "claude-opus-4-6"
+          context_length: 200000
+          thinking:
+            supported: ["none", "low", "medium", "high", "xhigh", "max"]
+            default: "medium"
+            wire: extra_body.reasoning
     enabled: true
 
   - client_id: "hermes-mac-design"
@@ -89,6 +114,22 @@ clients:
     session_ttl_seconds: 90
     lease_ttl_seconds: 14400
 ```
+
+### Версии схемы
+
+`version` — целое `1` или `2`. Новый сервер загружает оба:
+
+- `version: 1` — ровно прежний формат: слепой прокси, без каталога моделей. Ничего
+  не меняется ни в поведении, ни в ответах.
+- `version: 2` — тот же формат плюс необязательные `model_catalog` и
+  `models_source`. Это маркер явного согласия: `version: 1` вместе с любым из этих
+  полей — `exit 2` с путём поля, чтобы «каталог, который никто не читает» нельзя
+  было получить молча.
+- Любое другое значение — `exit 2` (`expected 1 or 2`).
+
+Обратный даунгрейд: сервер 1.2.0 (`version: 1`) не знает новых ключей и отвергнет
+v2-файл при разборе (`deny_unknown_fields`). Перед откатом сохраняют v1-копию
+конфига; см. [operations](../docs/admin/operations.md).
 
 ### Модели Rust
 
@@ -152,6 +193,9 @@ pub struct ClientProfile {
     /// Именованные декларативные маршруты Egress Proxy (`route_name -> UpstreamRoute`).
     #[serde(default)]
     pub proxy_routes: std::collections::BTreeMap<String, UpstreamRoute>,
+    /// Каталог моделей клиента: только метаданные, без секретов. Требует `version: 2`.
+    #[serde(default)]
+    pub model_catalog: Option<ModelCatalog>,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
@@ -173,6 +217,70 @@ pub struct UpstreamRoute {
     /// Разрешённые HTTP-методы (по умолчанию `["GET", "POST"]`).
     #[serde(default = "default_methods")]
     pub allowed_methods: Vec<String>,
+    /// Кто отвечает на `GET <path_prefix>models`: upstream (по умолчанию),
+    /// каталог клиента или их объединение. Требует `version: 2`.
+    #[serde(default)]
+    pub models_source: ModelsSource, // Upstream | Catalog | Merge
+}
+
+/// Ключи Hermes Agent (`VALID_REASONING_EFFORTS`) плюс явное «выключено».
+pub const REASONING_EFFORT_LEVELS: [&str; 7] = [
+    "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+pub const REASONING_EFFORT_NONE: &str = "none";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelCatalog {
+    #[serde(default)]
+    pub label: Option<String>,          // имя провайдера для человека; `HCL` по умолчанию
+    #[serde(default)]
+    pub default_model: Option<String>,  // обязан входить в models[].id
+    #[serde(default = "default_true")]
+    pub reject_unknown_models: bool,    // фаза 3: проверка `model` на пути прокси
+    pub models: Vec<CatalogModel>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogModel {
+    pub id: String,                          // ровно то, что агент кладёт в `model`
+    pub route: String,                       // существующий ключ proxy_routes
+    #[serde(default)]
+    pub upstream_model: Option<String>,      // id для upstream, если отличается
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub api_mode: Option<ModelApiMode>,      // chat_completions | anthropic_messages | codex_responses
+    pub context_length: u64,                 // > 0
+    #[serde(default)]
+    pub max_output_tokens: Option<u64>,      // > 0 и <= context_length
+    #[serde(default)]
+    pub capabilities: ModelCapabilities,
+    #[serde(default)]
+    pub thinking: Option<ThinkingSpec>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThinkingSpec {
+    pub supported: Vec<String>,              // {"none"} ∪ REASONING_EFFORT_LEVELS, без дублей
+    #[serde(default)]
+    pub default: Option<String>,             // ∈ supported
+    #[serde(default)]
+    pub wire: ThinkingWire,                  // reasoning_effort | extra_body.reasoning | extra_body.thinking | none
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelCapabilities {
+    #[serde(default)]
+    pub vision: bool,
+    #[serde(default = "default_true")]
+    pub tools: bool,
+    /// `None` — выводится из `thinking`: каталог объявляет уровни для этой модели.
+    #[serde(default)]
+    pub reasoning: Option<bool>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -247,7 +355,42 @@ impl TelegramRouting {
 | `lease_ttl_seconds` | `u32` | нет | `300..=86400`, по умолчанию `28800` (8 ч) | Время жизни прокси-лиза (`lease_token`) |
 | `bind_lease_to_peer_ip` | `bool` | нет | по умолчанию `true` | Отказывать в проксировании, если IP запроса к `/proxy` не совпадает с IP `init` |
 | `proxy_routes` | `BTreeMap<String, UpstreamRoute>` | нет | ключ `^[a-z0-9_-]{2,32}$`, `upstream_url` только `https://`, `secret_key` присутствует в `proxy_secrets` vault-файла | Декларативные маршруты Secretless Egress Proxy |
+| `model_catalog` | `Option<ModelCatalog>` | нет | только с `version: 2`; см. таблицу ниже | Каталог моделей клиента: метаданные для открытия списка, окно контекста, уровни thinking |
 | `enabled` | `bool` | нет | — | Отзыв доступа и всех активных лизов без удаления профиля |
+
+### Поля `UpstreamRoute`
+
+| Поле | Тип | Обязательное | Валидация | Смысл |
+| --- | --- | --- | --- | --- |
+| `upstream_url` | `Url` | да | только `https://` | Куда проксируется запрос |
+| `secret_key` | `String` | да | присутствует в `proxy_secrets` vault-файла | Какой секрет подставляется |
+| `inject_header` / `inject_format` | `String` | да | непустой; `{secret}` в шаблоне | Подстановка секрета в заголовок |
+| `path_prefix` | `String` | нет (`/`) | начинается с `/` | Разрешённый префикс пути |
+| `allowed_methods` | `Vec<String>` | нет (`GET`, `POST`) | непустой | Разрешённые методы |
+| `models_source` | `upstream \| catalog \| merge` | нет (`upstream`) | только с `version: 2`; при `catalog`/`merge` — `GET` в `allowed_methods` и хотя бы одна модель каталога с этим `route` | Кто отвечает на `GET <path_prefix>models` |
+
+### Поля `model_catalog`
+
+| Поле | Тип | Обязательное | Валидация | Смысл |
+| --- | --- | --- | --- | --- |
+| `label` | `Option<String>` | нет | `1..=32` символа без управляющих | Имя провайдера для человека; `HCL` по умолчанию |
+| `default_model` | `Option<String>` | нет | входит в `models[].id` | Модель по умолчанию |
+| `reject_unknown_models` | `bool` | нет (`true`) | — | Флаг для фазы 3: отклонять `model` вне каталога на пути прокси. В фазе 1 только публикуется |
+| `models[].id` | `String` | да | `1..=96` печатных ASCII без пробелов, уникален в профиле | Ровно то, что агент кладёт в `model` |
+| `models[].route` | `String` | да | существует в `proxy_routes` | Через какой маршрут обслуживается |
+| `models[].upstream_model` | `Option<String>` | нет | те же правила, что у `id` | Id для upstream, если отличается |
+| `models[].display_name` | `Option<String>` | нет | `1..=120` символов без управляющих | Человеческое имя в пикере |
+| `models[].api_mode` | `chat_completions \| anthropic_messages \| codex_responses` | нет | — | Провод модели; отсутствие = определяет клиент |
+| `models[].context_length` | `u64` | да | `> 0` | Полное окно (вход + выход) |
+| `models[].max_output_tokens` | `Option<u64>` | нет | `> 0` и `<= context_length` | Выходной потолок |
+| `models[].capabilities` | объект | нет | `vision` (по умолчанию `false`), `tools` (`true`), `reasoning` (`None` = выводится из `thinking`) | Что модель умеет |
+| `models[].thinking.supported` | `Vec<String>` | да (если `thinking` есть) | непустой, без дублей, ⊆ `{none} ∪ {minimal, low, medium, high, xhigh, max, ultra}` | Какие уровни принимает модель |
+| `models[].thinking.default` | `Option<String>` | нет | входит в `supported` | Рекомендованный уровень |
+| `models[].thinking.wire` | `reasoning_effort \| extra_body.reasoning \| extra_body.thinking \| none` | нет (`reasoning_effort`) | — | Куда уровень уходит в теле; сервер тело не переписывает |
+
+Словарь уровней — ровно словарь Hermes Agent (`VALID_REASONING_EFFORTS` в
+`hermes_constants.py`) плюс явное `none`: незнакомый уровень — ошибка конфигурации,
+a не «пропустим на провод».
 
 ### Конфиг клиента
 
@@ -405,7 +548,10 @@ pub struct LogConfig {
 
 | Проверка | Поведение при провале |
 | --- | --- |
-| `version == 1` | `exit 2` с указанием поля |
+| `version` ∈ `1..=2` | `exit 2` с указанием поля |
+| `model_catalog` и `models_source` только при `version: 2` | `exit 2` с путём поля и `requires version 2` |
+| `model_catalog`: уникальные `id`, известный `route`, `context_length > 0`, `max_output_tokens <= context_length`, `default_model` ∈ `models[].id`, `thinking.supported` ⊆ `{none} ∪ уровни` без дублей, `thinking.default` ∈ `supported` | `exit 2` с путём `clients[i].model_catalog.models[j].<поле>` |
+| `models_source: catalog\|merge` требует `GET` в `allowed_methods` и хотя бы одну модель каталога с этим `route` | `exit 2` с путём `clients[i].proxy_routes.<name>.models_source` |
 | `client_id` уникален и соответствует regex | `exit 2` |
 | `auth_token_hash` парсится как `blake3$<64 hex>` | `exit 2` |
 | `vault_file_path` существует, читается, расшифровывается мастер-ключом, а все `proxy_routes.*.secret_key` присутствуют в `proxy_secrets` | `exit 2` (проверка расшифровки и целостности маршрутов на старте) |
@@ -423,6 +569,12 @@ pub struct LogConfig {
 
 Сервер опрашивает `mtime` файла раз в 5 секунд. Изменение применяется атомарно: новый `Arc<ClientRegistry>` подменяет старый, активные сессии продолжают работать со своей уже созданной записью (они держат `client_id`, `sk_s` и `approval_ref`, а не ссылку на профиль).
 
-Не перезагружаются (требуется рестарт, в лог пишется `warn`): `bind`, `tls`, `telegram_shared_bot_token`, лимиты частоты. Перезагружаются: список профилей, `auth_token_hash`, `enabled`, `approver_ids`, `allowed_cidrs`, `vault_file_path`, `session_ttl_seconds`, `max_pending_sessions`.
+Не перезагружаются (требуется рестарт, в лог пишется `warn`): `bind`, `tls`, `telegram_shared_bot_token`, лимиты частоты. Перезагружаются: список профилей, `auth_token_hash`, `enabled`, `approver_ids`, `allowed_cidrs`, `vault_file_path`, `session_ttl_seconds`, `max_pending_sessions`, `model_catalog`.
+
+Каталог моделей — чистые метаданные: его правка (новый `id`, окно, уровни
+thinking) видна следующему же запросу `GET /api/v1/models` или
+`GET <path_prefix>models` и **не отзывает лизы**, потому что `proxy_routes` при
+этом не меняются. Смена `models_source` меняет `proxy_routes` и лизы этого
+клиента отзывает (как любое другое изменение маршрутов).
 
 Удаление профиля, у которого есть `pending`-сессия, отменяет сессию и освобождает слот. Сообщение в Telegram **не редактируется**: кнопки остаются, а нажатие по ним получает `session_not_found`. Это известное ограничение текущей реализации, а не обещание «сообщение исчезнет».

@@ -15,6 +15,11 @@ The server is a Linux systemd service. The client runs on Linux and Windows.
 
 - Workspace version: `1.2.0`.
 - Wire schema: `schema_version: 1`.
+- API (OpenAPI): `1.1.0` — `GET /api/v1/models` added additively; every 1.0.0
+  operation is unchanged.
+- Server config schema: `version: 1` and `version: 2` (v2 adds `model_catalog`
+  and `models_source`). A v2 file is not readable by a 1.2.0 server, so keep a
+  v1 copy before downgrading.
 - Vault format: `HCL1`, `format_version: 1`.
 - Hermes plugin: `1.2.0`, `requires_hermes >= 0.22.7`.
 - OpenCode relay: tested with OpenCode 2.4.3, Node 20+.
