@@ -37,12 +37,21 @@ const OTHER_PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 
 const SECRET: &str = "sk-catalog-secret-value";
 
 /// Captures `tracing` output so a test can prove what the server logged.
+///
+/// The subscriber is global and installed by `harness()` before any request: a
+/// callsite's interest is cached by `tracing` the first time it is evaluated, so
+/// a thread-local subscriber installed later would see nothing.
 #[derive(Clone, Default)]
 struct LogSink(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl LogSink {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).to_string()
+    fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
+    fn since(&self, mark: usize) -> String {
+        let buffer = self.0.lock().unwrap();
+        String::from_utf8_lossy(&buffer[mark.min(buffer.len())..]).to_string()
     }
 }
 
@@ -65,12 +74,28 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
     }
 }
 
+fn log_sink() -> LogSink {
+    static LOGS: std::sync::OnceLock<LogSink> = std::sync::OnceLock::new();
+    LOGS.get_or_init(|| {
+        let sink = LogSink::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(sink.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        let _ = tracing::subscriber::set_global_default(subscriber);
+        sink
+    })
+    .clone()
+}
+
 struct Harness {
     _dir: TempDir,
     state: Arc<AppState>,
     router: Router,
     client_a: ClientId,
     client_b: ClientId,
+    client_c: ClientId,
 }
 
 /// Upstream that only answers `/v1/models` when the injected secret matches, so
@@ -198,7 +223,7 @@ fn profile(
     dir: &TempDir,
     vault_name: &str,
     routes: BTreeMap<String, UpstreamRoute>,
-    catalog: ModelCatalog,
+    catalog: Option<ModelCatalog>,
 ) -> ClientProfile {
     ClientProfile {
         client_id,
@@ -216,16 +241,18 @@ fn profile(
         lease_ttl_seconds: 600,
         bind_lease_to_peer_ip: true,
         proxy_routes: routes,
-        model_catalog: Some(catalog),
+        model_catalog: catalog,
         enabled: true,
     }
 }
 
 async fn harness() -> Harness {
+    let _ = log_sink();
     let upstream = upstream().await;
     let dir = TempDir::new().unwrap();
     let client_a = ClientId::parse("hermes-catalog-a").unwrap();
     let client_b = ClientId::parse("hermes-catalog-b").unwrap();
+    let client_c = ClientId::parse("hermes-catalog-c").unwrap();
     let routes_a = BTreeMap::from([
         (
             "anthropic".to_string(),
@@ -237,6 +264,11 @@ async fn harness() -> Harness {
         ),
     ]);
     let routes_b = BTreeMap::from([("openai".to_string(), route(upstream, ModelsSource::Merge))]);
+    // A pre-catalog deployment: v1-shaped profile inside a v2 file.
+    let routes_c = BTreeMap::from([(
+        "openai".to_string(),
+        route(upstream, ModelsSource::Upstream),
+    )]);
     let config = ServerConfig {
         version: 2,
         public_base_url: Url::parse("https://vault.example.com:8443").unwrap(),
@@ -250,8 +282,21 @@ async fn harness() -> Harness {
         telegram_shared_bot_token: Some(SecretString::from("123:ABC".to_string())),
         limits: LimitsConfig::default(),
         clients: vec![
-            profile(client_a.clone(), &dir, "a.vault", routes_a, catalog_a()),
-            profile(client_b.clone(), &dir, "b.vault", routes_b, catalog_b()),
+            profile(
+                client_a.clone(),
+                &dir,
+                "a.vault",
+                routes_a,
+                Some(catalog_a()),
+            ),
+            profile(
+                client_b.clone(),
+                &dir,
+                "b.vault",
+                routes_b,
+                Some(catalog_b()),
+            ),
+            profile(client_c.clone(), &dir, "c.vault", routes_c, None),
         ],
     };
     let upstream_client = reqwest::Client::builder()
@@ -272,6 +317,7 @@ async fn harness() -> Harness {
         router,
         client_a,
         client_b,
+        client_c,
     }
 }
 
@@ -644,13 +690,8 @@ async fn proxied_calls_are_unchanged_next_to_the_catalog() {
 async fn catalog_answers_and_logs_carry_no_secret_material() {
     let harness = harness().await;
     let token = issue(&harness, &harness.client_a, SECRET);
-
-    let sink = LogSink::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(sink.clone())
-        .with_max_level(tracing::Level::INFO)
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let logs = log_sink();
+    let mark = logs.len();
 
     let (_, _, document) = call(&harness, PEER, models_request(Some(&token))).await;
     let (_, _, list) = call(
@@ -665,17 +706,37 @@ async fn catalog_answers_and_logs_carry_no_secret_material() {
     )
     .await;
 
-    let logs = sink.text();
+    let text = logs.since(mark);
     // The catalog line is logged (so the surface is observable) with metadata only.
     assert!(
-        logs.contains("model catalog served locally"),
-        "expected a catalog log line, got: {logs}"
+        text.contains("model catalog served locally"),
+        "expected a catalog log line, got: {text}"
     );
     for surface in [&document, &list] {
         let body = String::from_utf8_lossy(surface);
         assert!(!body.contains(SECRET), "a response leaked the vault secret");
         assert!(!body.contains(&token), "a response leaked the lease token");
     }
-    assert!(!logs.contains(SECRET), "a log line leaked the vault secret");
-    assert!(!logs.contains(&token), "a log line leaked the lease token");
+    assert!(!text.contains(SECRET), "a log line leaked the vault secret");
+    assert!(!text.contains(&token), "a log line leaked the lease token");
+}
+
+#[tokio::test]
+async fn catalog_models_endpoint_without_a_catalog_is_empty_but_valid() {
+    let harness = harness().await;
+    let token = issue(&harness, &harness.client_c, SECRET);
+
+    let (status, _, body) = call(&harness, PEER, models_request(Some(&token))).await;
+    assert_eq!(status, StatusCode::OK);
+    let document: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(document["version"], 1);
+    assert_eq!(document["label"], "HCL");
+    assert_eq!(document["default_model"], Value::Null);
+    assert_eq!(document["reject_unknown_models"], false);
+    assert_eq!(document["models"].as_array().unwrap().len(), 0);
+    // The route list is still useful: it says where a catalog would apply.
+    let routes = document["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0]["name"], "openai");
+    assert_eq!(routes[0]["models_source"], "upstream");
 }

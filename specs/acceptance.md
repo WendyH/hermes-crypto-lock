@@ -81,6 +81,7 @@ tags: [acceptance, traceability, tests]
 | AC-62 | `GET <path_prefix>models` при `models_source: catalog` отвечает каталогом локально (только модели этого маршрута) | `catalog_models_path_is_served_locally` | покрыт |
 | AC-63 | При `models_source: upstream` (по умолчанию и для v1-конфигов) открытие списка и обычные вызовы проксируются как раньше | `upstream_models_source_still_proxies`, `proxied_calls_are_unchanged_next_to_the_catalog` | покрыт |
 | AC-64 | `models_source: merge` отдаёт модели каталога и дополнительные модели upstream; при недоступном upstream деградирует в каталог, не в ошибку | `merge_models_source_combines_catalog_and_upstream`, `merge_degrades_to_the_catalog_when_the_upstream_fails` | покрыт |
+| AC-65 | Клиент без каталога получает `200` с пустым `models`, `reject_unknown_models: false` и списком маршрутов — «каталога ещё нет», а не ошибку | `catalog_models_endpoint_without_a_catalog_is_empty_but_valid` | покрыт |
 
 ## Контракт клиента
 
