@@ -392,6 +392,28 @@ impl TelegramRouting {
 `hermes_constants.py`) плюс явное `none`: незнакомый уровень — ошибка конфигурации,
 a не «пропустим на провод».
 
+### Проекция каталога в конфиг Hermes Agent
+
+`vault-client --write-hermes-config [--dry-run] [--pin-thinking]
+[--hermes-config <path>]` берёт документ `GET /api/v1/models` через IPC брокера
+(`GET /catalog?v=1`) и мержит его в `config.yaml` Hermes. Цель по умолчанию —
+`$HERMES_HOME/config.yaml`, иначе `~/.hermes/config.yaml`.
+
+Нормативные правила мержа:
+
+| Правило | Детали |
+| --- | --- |
+| Что генератор считает своим | Только записи `providers.<key>` с меткой `x-hcl-catalog: model-catalog` (Hermes игнорирует незнакомые поля провайдера). Всё остальное — включая провайдеров с похожим `key_cmd` — чужое и не меняется |
+| Имя провайдера | `<label>` в нижнем регистре, не-алфанумерика → `-`; при нескольких маршрутах — `<label>-<route>` (`hcl-openai`, `hcl-anthropic`), потому что `base_url` у записи один |
+| Конфликт имён | Если такой ключ занят не нашей записью, генератор берёт `<key>-hcl` и сообщает это в сводке (`conflicts`), а не перезаписывает пользователя |
+| Учётные данные | `key_cmd: "<binary> --token --route <route> --config <vault.yaml>"` — та же связка, что в `hcl-hermes-integration`; секретов в файле нет |
+| Модели | `models.<id>.{context_length, max_output_tokens, reasoning, vision, reasoning_levels, reasoning_wire, name}`; `reasoning: false` скрывает шаг effort в пикере `/model` |
+| Thinking | `agent.reasoning_effort` сеется из `thinking.default` **только если ключа нет**; `agent.reasoning_overrides` пишутся только с `--pin-thinking` (иначе перекрывают `/reasoning`) |
+| Выбор модели | `model.provider`/`model.default` заполняются, только если модель ещё не выбрана, либо указывают на нашего же провайдера (тогда следуют за переименованием ключа). Чужой выбор не перетирается — в сводке `skipped_default` |
+| Устаревшее | Записи с меткой, которых больше нет в каталоге (маршрут или модель исчезли), удаляются |
+| Идемпотентность | Повторный запуск на своём же выводе не меняет файл ни на байт; переносы строк файла сохраняются (CRLF остаётся CRLF) |
+| `--dry-run` | Файл не трогается, diff печатается в `stderr`, сводка (`written: false`) — в `stdout` |
+
 ### Конфиг клиента
 
 ```yaml

@@ -412,6 +412,34 @@ providers:
     key_cmd: "vault-client --token --route openai --config /etc/hermes-crypto-lock/vault.yaml"
 ```
 
+Если на сервере объявлен каталог моделей (см. выше), этот блок писать руками не
+нужно — его создаёт генератор по данным сервера:
+
+```bash
+# посмотреть, что будет записано, ничего не меняя
+vault-client --write-hermes-config --dry-run
+# записать (по умолчанию $HERMES_HOME/config.yaml, иначе ~/.hermes/config.yaml)
+vault-client --write-hermes-config
+# другой файл
+vault-client --write-hermes-config --hermes-config /home/hermes/.hermes/config.yaml
+```
+
+Генератор работает через живой лиз брокера, поэтому нового одобрения в Telegram не
+просит. Он владеет только блоком `providers.<label>[-<route>]`, который сам создаёт
+(метка `x-hcl-catalog: model-catalog` — Hermes её игнорирует): остальные ключи,
+чужие провайдеры и уже выбранная модель не меняются, повторный запуск не трогает
+файл, а исчезнувшие с сервера модели вычищаются. Ключи в Hermes при этом обычные:
+
+- выбор модели — `hermes model` или `/model` (провайдер `HCL-<route>`);
+- уровень размышления — `agent.reasoning_effort` (команда `/reasoning`), а при
+  `--pin-thinking` ещё и `agent.reasoning_overrides` из значений по умолчанию
+  каталога. Без этого флага генератор overrides не пишет: они перекрывают
+  `/reasoning`, и человек теряет переключение.
+
+Секретов в конфиге нет: `key_cmd` (`vault-client --token --route <route> --config
+<vault.yaml>`) печатает только короткоживущий лиз, настоящий ключ остаётся в vault
+на сервере.
+
 Secret-source плагин для `direct`-секретов: скопируйте **каталог**
 `integrations/hermes/hcl` в `<HERMES_HOME>/plugins/hcl` (в нём `plugin.yaml`,
 `__init__.py`, `broker.py`). Файл `integrations/hermes/secrets_hcl.py` —

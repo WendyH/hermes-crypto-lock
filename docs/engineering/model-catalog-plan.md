@@ -10,8 +10,8 @@
 [`specs/configuration.md`](../../specs/configuration.md), wire-контракт — в
 [`specs/openapi.yaml`](../../specs/openapi.yaml).
 
-**Статус:** вариант B принят; фаза 1 выполнена (`7ce02ab`, `7217870`), фазы 2–3
-не начаты. Реализованное поведение описано в
+**Статус:** вариант B принят; фаза 1 выполнена (`7ce02ab`, `7217870`), фаза 2 —
+`0c85314`, фаза 3 не начата. Реализованное поведение описано в
 [`specs/configuration.md`](../../specs/configuration.md) и
 [`specs/openapi.yaml`](../../specs/openapi.yaml) 1.1.0 — они старше этого плана,
 если расходятся.
@@ -470,20 +470,41 @@ wire-контракта, то есть ослабляет главный инв�
   `catalog_rejects_unknown_effort` и `catalog_models_endpoint_requires_lease`
   зелёные. Всё перечисленное проверено в `7ce02ab` и `7217870`.
 
-### Фаза 2. Проекция в Hermes и переключение thinking
+### Фаза 2. Проекция в Hermes и переключение thinking — выполнена
 
-- `vault-client`: новый режим `--catalog` (JSON каталога) и `--write-hermes-config`
-  (пишет `providers.hcl-<route>`, `models`, `context_length`, `agent.reasoning_overrides`,
-  при необходимости `auxiliary.*`; идемпотентно, с `--dry-run`).
-- IPC: `GET /catalog?v=1` (аддитивно к IPC v1; неизвестный запрос у старого брокера
-  остаётся ошибкой, версия IPC не меняется) и отдельный passthrough в `broker.py`.
-- Плагин Hermes не меняется — он остаётся источником секретов; каталог тянет CLI.
-- **Готово, когда:** на чистой машине `vault-client --write-hermes-config` →
-  `/model` показывает все модели каталога; выбор любой из них проходит прокси и не
-  даёт `4xx`; `/model` показывает шаг effort с уровнями из `thinking.supported`;
-  окно контекста известно без ручного ввода (проверка: `hermes doctor` не жалуется
-  на `context_length`); повторный запуск генератора не меняет файл (идемпотентность);
-  `git status --short` чист после `--dry-run`.
+**Сделано:** `0c85314` — `vault-client --catalog` и `--write-hermes-config`
+(`--dry-run`, `--pin-thinking`, `--hermes-config`), IPC `GET /catalog?v=1`,
+генератор `crates/vault-client/src/hermes_config.rs`, stdlib-тесты плагина
+(`integrations/hermes/tests/test_broker.py`).
+
+- `vault-client`: `--catalog` печатает документ, `--write-hermes-config` пишет
+  `providers.<label>[-<route>]` с `key_cmd`
+  (`vault-client --token --route <route> --config <vault.yaml>`), `models.<id>` с
+  `context_length`/`max_output_tokens`/`reasoning`/`vision`/`reasoning_levels`, и
+  сеет `agent.reasoning_effort` только если в файле его нет.
+- IPC: `GET /catalog?v=1` — аддитивно к IPC v1 (версия не меняется), ответ
+  собирается broker'ом по его лизу; лимит строки поднят до 256 КиБ, потому что
+  каталог крупного клиента не влезает в прежние 64 КиБ.
+- Плагин Hermes не меняется: он остаётся источником `direct`-секретов, а
+  `broker.py` получил только функцию `catalog()`.
+- Отступления от эскиза плана (в пользу совместимости, записано в отчёте):
+  провайдер на **маршрут**, а не один `providers.<label>` (`base_url` один на
+  запись); `agent.reasoning_overrides` пишутся только по флагу
+  `--pin-thinking`, иначе перекрывают `/reasoning` и человек теряет переключение;
+  `model` заполняется только в файле без выбранной модели; `wire` — пассивная
+  метка `reasoning_wire`, а не `extra_body` (в Hermes `extra_body` один на
+  провайдера, а уровни разные у моделей).
+- **Готово, когда:** `/model` показывает все модели каталога и выбор любой из них
+  проходит прокси; уровни thinking соответствуют `thinking.supported` и
+  незнакомый уровень не попадает в файл; окно контекста известно без ручного
+  ввода; повторный запуск генератора не меняет файл; `--dry-run` печатает diff и
+  ничего не пишет. Проверено тестами `generator_preserves_unknown_keys`,
+  `generator_is_idempotent`, `generator_dry_run_does_not_write`,
+  `generator_prunes_stale_entries`, `generator_maps_thinking_levels`,
+  `generator_writes_the_documented_key_cmd`,
+  `the_broker_answers_get_catalog_with_the_servers_document`,
+  `the_generator_projects_the_catalog_through_the_broker` и семью
+  `integrations/hermes/tests/test_broker.py`.
 
 ### Фаза 3. Валидация на пути запроса (диспетчеризация по `model`)
 

@@ -56,16 +56,30 @@ One line of JSON per request, one line per response. The line limit is 256 KiB
 (`MAX_LINE`, 64 KiB before `GET /catalog` arrived), not 8 KiB. A larger response
 is an explicit `internal` error, not a truncated answer.
 
-Requests:
+Requests (one line each, `METHOD /path?...&v=1`):
 
-```json
-{"v":1,"op":"token","route":"openai"}
-{"v":1,"op":"secrets"}
-{"v":1,"op":"health"}
+```text
+GET /token?route=<name>&v=1
+GET /secrets?v=1
+GET /health?v=1
+POST /renew?v=1
+POST /activity?v=1
+GET /catalog?v=1        # the client's model catalog, metadata only
 ```
 
 `health` reports route names and expiry; it never reports values. If a
 `direct`-only lease has no expiry, the field is omitted.
+
+## Model catalog
+
+`GET /catalog?v=1` returns the document the server answers on
+`GET /api/v1/models` — the same lease, the same metadata, no secret. On the host,
+`vault-client --write-hermes-config` projects it into `providers.<label>[-<route>]`
+entries of `config.yaml` (see
+[client-cli](client-cli.md#modes)); it owns only the entries it created, so
+`/model` and `/reasoning` keep working exactly as in a hand-written config.
+The plugin itself still hands over `direct` secrets only — the catalog is a CLI
+concern.
 
 ## Failure behaviour
 

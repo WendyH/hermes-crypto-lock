@@ -7,6 +7,22 @@
 
 ### Добавлено
 
+- **`vault-client --write-hermes-config`** — проекция серверного каталога моделей в
+  `config.yaml` Hermes Agent. Один провайдер на маршрут
+  (`providers.<label>[-<route>]`) с `key_cmd: vault-client --token --route <route>
+  --config <vault.yaml>`, `models.<id>` с `context_length`/`max_output_tokens`/
+  возможностями/уровнями thinking и заполнение `agent.reasoning_effort`, если его
+  нет. Мерж идемпотентен: свои записи помечены `x-hcl-catalog: model-catalog`,
+  устаревшие вычищаются, чужие блоки и выбранная человеком модель не меняются,
+  `--dry-run` печатает diff и ничего не пишет, `--pin-thinking` дополнительно
+  пишет `agent.reasoning_overrides`. Секреты в конфиг не попадают.
+- **`vault-client --catalog`** — печать документа `GET /api/v1/models`.
+- IPC `GET /catalog?v=1` (аддитивно, версия протокола прежняя) и
+  `catalog()` в `integrations/hermes/hcl/broker.py`; лимит строки IPC поднят с 64
+  до 256 КиБ, чтобы каталог крупного клиента не превращался в ошибку.
+- Тесты: stdlib-набор `integrations/hermes/tests/test_broker.py` (IPC-контракт),
+  `crates/vault-client/tests/catalog.rs` (брокер + реальный сервер + генератор),
+  юнит-тесты генератора.
 - **Каталог моделей на сервере (`version: 2` конфига).** У профиля клиента появился
   необязательный блок `model_catalog` (`label`, `default_model`, `reject_unknown_models`,
   `models[]` с `route`, `upstream_model`, `api_mode`, `context_length`,
