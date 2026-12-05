@@ -41,6 +41,17 @@ use vault_server::lease::LeaseRecord;
 use vault_server::state::{build_upstream_client, AppState};
 
 const MASTER_KEY: [u8; 32] = [23u8; 32];
+static SOCKET_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A POSIX socket or a Windows named pipe, like the production transport.
+fn socket_path(dir: &TempDir) -> PathBuf {
+    if cfg!(windows) {
+        let id = SOCKET_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        PathBuf::from(format!(r"\\.\pipe\hcl-catalog-{}-{id}", std::process::id()))
+    } else {
+        dir.path().join("broker.sock")
+    }
+}
 const CLIENT_ID: &str = "hermes-catalog-client";
 
 fn catalog() -> ModelCatalog {
@@ -191,7 +202,7 @@ fn fixture() -> Fixture {
         timeout_ms: 15_000,
         poll_interval_ms: 250,
         broker: Some(BrokerConfig {
-            socket: dir.path().join("broker.sock"),
+            socket: socket_path(&dir),
             renew_before_seconds: 600,
             auto_renew: false,
             lease_check_seconds: 10,
@@ -449,7 +460,7 @@ fn the_new_flags_are_wired_and_dry_run_never_touches_a_file() {
 
     // With a config but no broker, the mode is reached and reports a network
     // problem (exit 4) with an empty stdout — the same contract as `--token`.
-    let socket = dir.path().join("absent.sock");
+    let socket = socket_path(&dir);
     let config = dir.path().join("vault.yaml");
     std::fs::write(
         &config,
