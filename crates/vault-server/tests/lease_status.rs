@@ -11,8 +11,8 @@ use axum::extract::ConnectInfo;
 use axum::http::{header, Request, StatusCode};
 use chrono::{Duration, Utc};
 use hcl_config::{
-    ClientProfile, LimitsConfig, ServerConfig, TelegramRouting, TlsConfig, TlsVersion,
-    UpstreamRoute,
+    ClientProfile, LimitsConfig, ModelsSource, ServerConfig, TelegramRouting, TlsConfig,
+    TlsVersion, UpstreamRoute,
 };
 use hcl_core::ids::{ApprovalRef, ClientId};
 use hcl_core::token::{
@@ -65,8 +65,10 @@ fn harness() -> Harness {
                 inject_format: "Bearer {secret}".to_string(),
                 path_prefix: "/v1/".to_string(),
                 allowed_methods: vec!["POST".to_string()],
+                models_source: ModelsSource::Upstream,
             },
         )]),
+        model_catalog: None,
         enabled: true,
     };
     let config = ServerConfig {

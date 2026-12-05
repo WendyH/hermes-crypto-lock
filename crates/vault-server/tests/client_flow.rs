@@ -11,8 +11,8 @@ use axum::Router;
 use axum_server::tls_rustls::RustlsConfig;
 use axum_server::Handle;
 use hcl_config::{
-    ClientConfig, ClientProfile, ClientTlsConfig, LimitsConfig, LogConfig, ServerConfig, SpkiPin,
-    TelegramRouting, TlsConfig, TlsVersion, UpstreamRoute,
+    ClientConfig, ClientProfile, ClientTlsConfig, LimitsConfig, LogConfig, ModelsSource,
+    ServerConfig, SpkiPin, TelegramRouting, TlsConfig, TlsVersion, UpstreamRoute,
 };
 use hcl_core::ids::ClientId;
 use hcl_core::token::{generate_auth_token, hash_auth_token, TokenHash};
@@ -85,8 +85,10 @@ fn fixture() -> Fixture {
                 inject_format: "Bearer {secret}".to_string(),
                 path_prefix: "/v1/".to_string(),
                 allowed_methods: vec!["POST".to_string()],
+                models_source: ModelsSource::Upstream,
             },
         )]),
+        model_catalog: None,
         enabled: true,
     };
     let config = ServerConfig {

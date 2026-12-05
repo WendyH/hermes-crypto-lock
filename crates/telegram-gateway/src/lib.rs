@@ -784,6 +784,7 @@ mod tests {
             lease_ttl_seconds: 600,
             bind_lease_to_peer_ip: true,
             proxy_routes: Default::default(),
+            model_catalog: None,
             enabled: true,
         }
     }
