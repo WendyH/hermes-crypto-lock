@@ -1418,6 +1418,12 @@ broker:
         }
     }
 
+    /// A value safe inside a YAML double-quoted scalar: backslashes are escapes
+    /// there, so a Windows temp path has to be doubled to survive the parse.
+    fn yaml_dq(value: &str) -> String {
+        value.replace('\\', "\\\\").replace('"', "\\\"")
+    }
+
     fn levels(levels: &[&str]) -> Vec<String> {
         levels.iter().map(|level| (*level).to_string()).collect()
     }
@@ -1674,6 +1680,18 @@ broker:
     }
 
     #[test]
+    fn a_windows_vault_path_survives_yaml_quoting() {
+        #[derive(serde::Deserialize)]
+        struct Holder {
+            vault_file_path: PathBuf,
+        }
+        let path = r"C:\Users\runneradmin\AppData\Local\Temp\.tmpX7h\hermes-win-prod-01.vault";
+        let yaml = format!("vault_file_path: \"{}\"", yaml_dq(path));
+        let parsed: Holder = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed.vault_file_path, Path::new(path));
+    }
+
+    #[test]
     fn the_v1_example_file_still_parses() {
         let config = example_config("server.example.yaml");
         assert_eq!(config.version, 1);
@@ -1769,7 +1787,7 @@ clients:
             wire: reasoning_effort
 "#,
             hash = profile.auth_token_hash,
-            vault = profile.vault_file_path.display()
+            vault = yaml_dq(&profile.vault_file_path.display().to_string())
         );
         let config: ServerConfig = serde_yaml::from_str(&yaml).unwrap();
         config.validate(&master()).unwrap();
