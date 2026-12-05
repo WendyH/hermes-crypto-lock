@@ -93,6 +93,7 @@ fn catalog() -> ModelCatalog {
         label: Some("HCL".to_string()),
         default_model: Some("claude-opus-4.6".to_string()),
         reject_unknown_models: true,
+        max_inspect_bytes: 64 * 1024,
         models: vec![opus, mini],
     }
 }

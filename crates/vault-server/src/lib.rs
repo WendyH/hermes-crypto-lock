@@ -10,6 +10,7 @@ pub mod api;
 pub mod catalog;
 pub mod envelope;
 pub mod error;
+pub mod inspect;
 pub mod lease;
 pub mod metrics;
 pub mod proxy;

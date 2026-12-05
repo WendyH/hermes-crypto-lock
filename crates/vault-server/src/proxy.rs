@@ -146,7 +146,21 @@ async fn proxy_request(
     })?;
 
     let upstream_headers = outbound_headers(&parts.headers, &route.inject_header, injected, &ctx)?;
-    let upstream_body = reqwest::Body::wrap_stream(body.into_data_stream());
+    // Phase 3: when the catalog governs this route, the top-level `model` is
+    // checked against it (and mapped to `upstream_model` when they differ). Every
+    // other body is forwarded untouched; a body over the budget is fail-open.
+    let catalog_view = crate::inspect::CatalogView::for_route(&entry.config, &route_name);
+    let upstream_body = crate::inspect::body_for_upstream(
+        &state,
+        &ctx,
+        &lease.client_id,
+        &route_name,
+        &parts.method,
+        &parts.headers,
+        body,
+        catalog_view,
+    )
+    .await?;
 
     let upstream_request = state
         .upstream_client

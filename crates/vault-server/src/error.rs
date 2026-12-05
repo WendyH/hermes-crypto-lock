@@ -162,6 +162,17 @@ impl ApiError {
         )
     }
 
+    /// The route has a catalog and `reject_unknown_models: true`, and the
+    /// request asks for a model the catalog does not list.
+    pub fn model_not_in_catalog(ctx: &RequestContext, model: &str) -> Self {
+        Self::new(
+            ctx,
+            StatusCode::BAD_REQUEST,
+            ErrorCode::ModelNotInCatalog,
+            format!("model '{model}' is not in this client's catalog"),
+        )
+    }
+
     pub fn upstream_unavailable(ctx: &RequestContext) -> Self {
         Self::new(
             ctx,

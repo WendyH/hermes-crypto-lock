@@ -201,6 +201,7 @@ fn catalog_a() -> ModelCatalog {
         label: Some("HCL".to_string()),
         default_model: Some("claude-opus-4.6".to_string()),
         reject_unknown_models: true,
+        max_inspect_bytes: 64 * 1024,
         models: vec![
             opus,
             model("gpt-6-sol", "openai", 272_000),
@@ -214,6 +215,7 @@ fn catalog_b() -> ModelCatalog {
         label: None,
         default_model: None,
         reject_unknown_models: true,
+        max_inspect_bytes: 64 * 1024,
         models: vec![model("tenant-b-model", "openai", 64_000)],
     }
 }

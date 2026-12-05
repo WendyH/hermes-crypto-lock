@@ -6,11 +6,6 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use approval::{ApprovalChannel, DecisionSink};
-use axum::extract::State;
-use axum::http::header;
-use axum::response::IntoResponse;
-use axum::routing::get;
-use axum::Router;
 use axum_server::tls_rustls::RustlsConfig;
 use clap::Parser;
 use hcl_config::{resolve_server_config_path, ServerConfig, TlsConfig, TlsVersion};
@@ -269,9 +264,7 @@ fn spawn_metrics(
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
-        let app = Router::new()
-            .route("/metrics", get(metrics_endpoint))
-            .with_state(state);
+        let app = vault_server::metrics::router(state);
         let listener = match tokio::net::TcpListener::bind(bind).await {
             Ok(listener) => listener,
             Err(err) => {
@@ -287,11 +280,4 @@ fn spawn_metrics(
             error!(?err, "metrics server stopped with an error");
         }
     });
-}
-
-async fn metrics_endpoint(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
-        state.metrics.render(),
-    )
 }

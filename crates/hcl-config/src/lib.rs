@@ -263,6 +263,10 @@ pub const REASONING_EFFORT_LEVELS: [&str; 7] =
 /// The explicit "thinking off" level.
 pub const REASONING_EFFORT_NONE: &str = "none";
 
+/// Upper bound for `model_catalog.max_inspect_bytes`: reading more of a request
+/// body than this on the proxy path is not worth the latency.
+pub const MAX_INSPECT_BYTES: u64 = 1024 * 1024;
+
 /// A level Hermes can send: a ladder entry or the explicit "off".
 pub fn is_reasoning_level(level: &str) -> bool {
     level == REASONING_EFFORT_NONE || REASONING_EFFORT_LEVELS.contains(&level)
@@ -424,9 +428,15 @@ pub struct ModelCatalog {
     /// Preselected model; must be one of `models[].id`.
     #[serde(default)]
     pub default_model: Option<String>,
-    /// Phase 3: reject a proxied request whose `model` is not in this catalog.
+    /// Reject a proxied request whose `model` is not in this catalog. Off means
+    /// today's blind pass-through; a `version: 1` file has no catalog at all.
     #[serde(default = "default_true")]
     pub reject_unknown_models: bool,
+    /// Bytes of a JSON request body the proxy may read to check `model`. `0`
+    /// disables inspection; a body above the limit is forwarded unchecked
+    /// (fail-open), never refused.
+    #[serde(default = "default_inspect_bytes")]
+    pub max_inspect_bytes: u64,
     pub models: Vec<CatalogModel>,
 }
 
@@ -696,6 +706,11 @@ impl Default for LogConfig {
 
 fn default_true() -> bool {
     true
+}
+/// 64 KiB: enough for a chat request's `model` field plus a system prompt,
+/// small enough that reading it costs nothing measurable on the proxy path.
+fn default_inspect_bytes() -> u64 {
+    64 * 1024
 }
 fn default_tls_min() -> TlsVersion {
     TlsVersion::Tls13
@@ -1033,6 +1048,12 @@ fn validate_model_catalog(
     let base = format!("{prefix}.model_catalog");
     if catalog.models.is_empty() {
         errors.push(format!("{base}.models"), "must not be empty");
+    }
+    if catalog.max_inspect_bytes > MAX_INSPECT_BYTES {
+        errors.push(
+            format!("{base}.max_inspect_bytes"),
+            format!("must not exceed {MAX_INSPECT_BYTES} (1 MiB)"),
+        );
     }
     if let Some(label) = &catalog.label {
         if !valid_label(label, 32) {
@@ -1433,6 +1454,7 @@ broker:
             label: Some("HCL".to_string()),
             default_model: Some("claude-opus-4.6".to_string()),
             reject_unknown_models: true,
+            max_inspect_bytes: default_inspect_bytes(),
             models: vec![
                 CatalogModel {
                     id: "claude-opus-4.6".to_string(),
