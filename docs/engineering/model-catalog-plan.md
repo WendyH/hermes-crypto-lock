@@ -10,11 +10,10 @@
 [`specs/configuration.md`](../../specs/configuration.md), wire-контракт — в
 [`specs/openapi.yaml`](../../specs/openapi.yaml).
 
-**Статус:** вариант B принят; фаза 1 выполнена (`7ce02ab`, `7217870`), фаза 2 —
-`0c85314`, фаза 3 не начата. Реализованное поведение описано в
+**Статус:** вариант B выполнен полностью: фаза 1 — `7ce02ab`/`7217870`, фаза 2 —
+`0c85314`, фаза 3 — `7c8dd0b`. Реализованное поведение описано в
 [`specs/configuration.md`](../../specs/configuration.md) и
-[`specs/openapi.yaml`](../../specs/openapi.yaml) 1.1.0 — они старше этого плана,
-если расходятся.
+[`specs/openapi.yaml`](../../specs/openapi.yaml) 1.2.0.
 
 ## 1. Что требуется
 
@@ -518,6 +517,13 @@ wire-контракта, то есть ослабляет главный инв�
   подменённым id (проверка на тестовом upstream в `tests/proxy_flow.rs`); SSE-поток
   и тело > `max_inspect_bytes` проходят без изменений и без задержки сверх `p99`;
   отзыв лиза по-прежнему рвёт поток; `git status --short` пуст.
+- **Выполнено (`7c8dd0b`):** интеграционные тесты `model_in_catalog_passes`,
+  `model_not_in_catalog_rejects`, `oversized_body_fails_open`,
+  `upstream_model_rewrite`, `blind_route_unchanged`, `sse_stream_passes_through`,
+  `metrics_are_exposed_on_the_metrics_endpoint`,
+  `a_non_json_body_is_forwarded_uninspected`,
+  `a_body_without_a_model_field_is_forwarded` в `tests/model_inspection.rs` и
+  юнит-тесты `inspect.rs`; критерии — AC-72…AC-76 в `specs/acceptance.md`.
 
 ## 9. Что сознательно не делается
 

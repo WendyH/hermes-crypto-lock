@@ -7,6 +7,15 @@
 
 ### Добавлено
 
+- **Проверка `model` на пути прокси (`version: 2`).** Для маршрута с каталогом и
+  `reject_unknown_models: true` сервер читает поле `model` JSON-запроса (до
+  `max_inspect_bytes`, по умолчанию 64 КиБ, потолок 1 МиБ, `0` отключает
+  проверку) и отклоняет неизвестную модель `400 model_not_in_catalog`, не
+  трогая upstream; явный `upstream_model` подменяет id только в байтах поля
+  `model`. Тело больше лимита, не-JSON и тело без `model` проходят не
+  проверенными (fail-open), как раньше. Метрики
+  `hcl_model_not_in_catalog_total` и
+  `hcl_catalog_validation_skipped_total{reason}`; OpenAPI 1.2.0 (аддитивно).
 - **`vault-client --write-hermes-config`** — проекция серверного каталога моделей в
   `config.yaml` Hermes Agent. Один провайдер на маршрут
   (`providers.<label>[-<route>]`) с `key_cmd: vault-client --token --route <route>

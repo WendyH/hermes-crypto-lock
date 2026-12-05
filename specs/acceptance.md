@@ -89,6 +89,12 @@ tags: [acceptance, traceability, tests]
 | AC-70 | Устаревшие записи, созданные генератором (провайдер исчезнувшего маршрута, модель, выбывшая из каталога), вычищаются без мусора; выбор модели следует за переименованием ключа | `generator_prunes_stale_entries` | покрыт |
 | AC-71 | Уровни thinking берутся из `thinking.supported` сервера и фильтруются словарём Hermes: неизвестный уровень не попадает в файл; без `--pin-thinking` per-model overrides не пишутся, чтобы `/reasoning` продолжал работать | `generator_maps_thinking_levels` | покрыт |
 
+| AC-72 | Запрос с моделью из каталога уходит на upstream с телом без изменений; при явном `upstream_model` подменяются только байты поля `model` | `model_in_catalog_passes`, `upstream_model_rewrite`, `finds_the_top_level_model_value`, `a_rewrite_touches_only_the_model_bytes` | покрыт |
+| AC-73 | Запрос с моделью вне каталога получает `400 model_not_in_catalog` за один ход и не достигает upstream; счётчик отклонений доступен на `/metrics` | `model_not_in_catalog_rejects`, `metrics_are_exposed_on_the_metrics_endpoint` | покрыт |
+| AC-74 | Fail-open: тело больше `max_inspect_bytes`, не-JSON и тело без поля `model` проходят без проверки, с меткой причины в `hcl_catalog_validation_skipped_total` | `oversized_body_fails_open`, `a_non_json_body_is_forwarded_uninspected`, `a_body_without_a_model_field_is_forwarded` | покрыт |
+| AC-75 | Слепой маршрут (без каталога или `reject_unknown_models: false`) не изменился; SSE-поток проходит целиком, лиз по-прежнему обязателен | `blind_route_unchanged`, `sse_stream_passes_through` | покрыт |
+| AC-76 | Проверке подлежат только методы с телом и только JSON `Content-Type`; `0` в `max_inspect_bytes` отключает инспекцию | `only_methods_with_a_body_are_inspected`, `content_type_detection_is_strict` | покрыт |
+
 ## Контракт клиента
 
 | ID | Критерий | Проверка | Статус |

@@ -80,6 +80,7 @@ clients:
       label: "HCL"
       default_model: "gpt-6-sol"
       reject_unknown_models: true
+      max_inspect_bytes: 65536
       models:
         - id: "gpt-6-sol"
           route: openai
@@ -237,7 +238,9 @@ pub struct ModelCatalog {
     #[serde(default)]
     pub default_model: Option<String>,  // обязан входить в models[].id
     #[serde(default = "default_true")]
-    pub reject_unknown_models: bool,    // фаза 3: проверка `model` на пути прокси
+    pub reject_unknown_models: bool,    // отклонять `model` вне каталога на пути прокси
+    #[serde(default = "default_inspect_bytes")]
+    pub max_inspect_bytes: u64,         // сколько байт JSON-тела читать ради `model`
     pub models: Vec<CatalogModel>,
 }
 
@@ -375,7 +378,8 @@ impl TelegramRouting {
 | --- | --- | --- | --- | --- |
 | `label` | `Option<String>` | нет | `1..=32` символа без управляющих | Имя провайдера для человека; `HCL` по умолчанию |
 | `default_model` | `Option<String>` | нет | входит в `models[].id` | Модель по умолчанию |
-| `reject_unknown_models` | `bool` | нет (`true`) | — | Флаг для фазы 3: отклонять `model` вне каталога на пути прокси. В фазе 1 только публикуется |
+| `reject_unknown_models` | `bool` | нет (`true`) | — | Отклонять `model` вне каталога на пути прокси (`400 model_not_in_catalog`, см. `max_inspect_bytes`) |
+| `max_inspect_bytes` | `u64` | нет (`65536`) | `<= 1048576`; `0` — выключить | Сколько байт JSON- тела прокси читает ради поля `model`. Тело выше лимита, не-JSON и тело без `model` проходят без проверки (fail-open) |
 | `models[].id` | `String` | да | `1..=96` печатных ASCII без пробелов, уникален в профиле | Ровно то, что агент кладёт в `model` |
 | `models[].route` | `String` | да | существует в `proxy_routes` | Через какой маршрут обслуживается |
 | `models[].upstream_model` | `Option<String>` | нет | те же правила, что у `id` | Id для upstream, если отличается |

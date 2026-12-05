@@ -15,11 +15,15 @@ The server is a Linux systemd service. The client runs on Linux and Windows.
 
 - Workspace version: `1.2.0`.
 - Wire schema: `schema_version: 1`.
-- API (OpenAPI): `1.1.0` — `GET /api/v1/models` added additively; every 1.0.0
+- API (OpenAPI): `1.2.0` — `GET /api/v1/models` (1.1.0) and the
+  `model_not_in_catalog` error code (1.2.0) were added additively; every 1.0.0
   operation is unchanged.
 - Server config schema: `version: 1` and `version: 2` (v2 adds `model_catalog`
-  and `models_source`). A v2 file is not readable by a 1.2.0 server, so keep a
-  v1 copy before downgrading.
+  and `models_source`). A v2 profile whose catalog has `reject_unknown_models:
+  true` (the default) refuses unknown `model` values with `400
+  model_not_in_catalog`; `reject_unknown_models: false` or `max_inspect_bytes: 0`
+  restores the blind pass-through. A v2 file is not readable by a 1.2.0 server,
+  so keep a v1 copy before downgrading.
 - Vault format: `HCL1`, `format_version: 1`.
 - Hermes plugin: `1.2.0`, `requires_hermes >= 0.22.7`.
 - OpenCode relay: tested with OpenCode 2.4.3, Node 20+.

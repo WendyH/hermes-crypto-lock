@@ -23,6 +23,7 @@ Branch on `code`, never on `message` or the HTTP status alone.
 | `rate_limited` | 429 | a limiter tripped | wait `retry_after_ms`; do not retry in a loop |
 | `approval_channel_unavailable` | 503 | Telegram delivery failed; the slot is released | fix connectivity, retry |
 | `upstream_unavailable` | 502 | the provider did not answer | retry with backoff |
+| `model_not_in_catalog` | 400 | the proxy refused `model` before the upstream because it is not in the client's catalog | pick a model from the catalog (`/model` in Hermes) |
 | `internal_error` | 500 | unexpected server failure | report with `request_id` |
 
 ## Notes

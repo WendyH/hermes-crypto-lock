@@ -37,8 +37,14 @@ A route that sets `models_source: catalog` (or `merge`) also answers
 `path_prefix: /v1/` — in the OpenAI shape `{"data":[{"id": …}]}` that Hermes'
 model picker probes. `merge` asks the upstream first and falls back to the
 catalog when it fails; the default `upstream` keeps passing the request through.
-The request body is never read or rewritten, so a wrong `model` still reaches
-the upstream as before.
+The proxy reads the body only to check `model`, and only where the catalog
+governs the route (`version: 2`, a `model_catalog`, `reject_unknown_models:
+true`). Up to `max_inspect_bytes` of a JSON request is inspected (default 64
+KiB, capped at 1 MiB, `0` disables inspection); an unknown `model` gets
+`400 model_not_in_catalog` without reaching the upstream, and an explicit
+`upstream_model` rewrites only the bytes of the `model` field. Everything else
+— a bigger body, non-JSON, a body without a `model`, a streamed answer — is
+forwarded uninspected (fail-open), exactly as before.
 
 ## Session states
 

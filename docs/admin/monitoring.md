@@ -20,6 +20,8 @@ format at `/metrics`:
 - `hcl_vault_decrypt_errors_total`
 - `hcl_telegram_send_errors_total{kind}`
 - `hcl_model_catalog_served_total` — catalog answers served, on both surfaces
+- `hcl_model_not_in_catalog_total` — requests refused because `model` is not in the catalog
+- `hcl_catalog_validation_skipped_total{reason}` — governed requests forwarded without a check (`method` / `content_type` / `oversized` / `not_json` / `no_model`)
   (`GET /api/v1/models` and a locally answered `GET <path_prefix>models`). A
   flat or zero counter with a configured catalog means hosts never discover it.
 

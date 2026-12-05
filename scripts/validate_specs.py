@@ -46,6 +46,7 @@ KNOWN_ERROR_CODES = {
     "lease_expired_or_revoked",
     "lease_ip_mismatch",
     "route_not_allowed",
+    "model_not_in_catalog",
 }
 
 issues: list[str] = []

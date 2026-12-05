@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hermes Crypto Lock — Session & Secretless Egress Proxy API
-  version: 1.1.0
+  version: 1.2.0
   summary: Выдача секретов с подтверждением в Telegram и проксирование внешних API
   description: |
     Wire-контракт для vault-client и Hermes Agent. Шифрование конверта выполняется
@@ -795,6 +795,7 @@ components:
                 - rate_limited
                 - approval_channel_unavailable
                 - upstream_unavailable
+                - model_not_in_catalog
                 - internal_error
             message:
               type: string

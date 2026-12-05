@@ -39,6 +39,10 @@ cp deploy/server.example.yaml /etc/hermes-crypto-lock/server.yaml
 - `version: 1` — прежний формат; работает без изменений.
 - `version: 2` — то же самое плюс необязательные `model_catalog` и
   `models_source`. Без них v2 ничем не отличается от v1 по поведению.
+- Каталог с `reject_unknown_models: true` (по умолчанию) отвергает неизвестные
+  `model` (`400 model_not_in_catalog`, в метриках —
+  `hcl_model_not_in_catalog_total`); `reject_unknown_models: false` или
+  `max_inspect_bytes: 0` возвращают слепое поведение v1 без перезапуска.
 - `version: 1` вместе с полями каталога — `exit 2` с путём поля: «каталог,
   который никто не читает» получить молча нельзя.
 - Откат на сервер 1.2.0: старый бинарь не знает новых ключей и отвергнет

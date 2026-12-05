@@ -82,7 +82,8 @@ clients:
     model_catalog:
       label: "HCL"                    # provider name a human sees (default: HCL)
       default_model: "gpt-6-sol"      # must be one of models[].id
-      reject_unknown_models: true     # phase 3 switch; published now
+      reject_unknown_models: true     # refuse requests whose model is not listed
+      max_inspect_bytes: 65536        # JSON body bytes read to check model; 0 = off
       models:
         - id: "gpt-6-sol"             # exactly what the agent puts into `model`
           route: openai               # must exist in proxy_routes
