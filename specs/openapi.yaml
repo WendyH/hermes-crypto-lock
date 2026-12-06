@@ -224,6 +224,121 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /api/v1/models:
+    get:
+      operationId: catalogModels
+      summary: Каталог моделей клиента (метаданные)
+      description: |
+        Полный документ каталога: `version`, `label`, `default_model`,
+        `reject_unknown_models`, маршруты (`name`, `base_url`, `path_prefix`,
+        `models_source`) и модели (`id`, `route`, `upstream_model`,
+        `display_name`, `api_mode`, `context_length`, `max_output_tokens`,
+        `capabilities`, `thinking`).
+        Аутентификация — тем же lease-токеном, что и прокси: отзыв в Telegram
+        убирает и каталог. Ни значения секрета, ни имени ключа vault в ответе нет.
+        Пустой `models` — валидный ответ (каталог не задан).
+      security:
+        - leaseBearerAuth: []
+      responses:
+        '200':
+          description: Документ каталога клиента
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  [version, label, default_model, reject_unknown_models, routes, models]
+                properties:
+                  version:
+                    type: integer
+                    const: 1
+                  label:
+                    type: string
+                  default_model:
+                    type: [string, 'null']
+                  reject_unknown_models:
+                    type: boolean
+                  routes:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [name, base_url, path_prefix, models_source]
+                      properties:
+                        name:
+                          type: string
+                        base_url:
+                          type: string
+                          format: uri
+                        path_prefix:
+                          type: string
+                        models_source:
+                          type: string
+                          enum: [upstream, catalog, merge]
+                  models:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, route, context_length, capabilities]
+                      properties:
+                        id:
+                          type: string
+                        route:
+                          type: string
+                        upstream_model:
+                          type: string
+                        display_name:
+                          type: string
+                        api_mode:
+                          type: string
+                          enum: [chat_completions, anthropic_messages, codex_responses]
+                        context_length:
+                          type: integer
+                        max_output_tokens:
+                          type: integer
+                        capabilities:
+                          type: object
+                          additionalProperties: false
+                          required: [vision, tools, reasoning]
+                          properties:
+                            vision:
+                              type: boolean
+                            tools:
+                              type: boolean
+                            reasoning:
+                              type: boolean
+                        thinking:
+                          type: object
+                          additionalProperties: false
+                          required: [supported, default, wire]
+                          properties:
+                            supported:
+                              type: array
+                              items:
+                                type: string
+                            default:
+                              type: [string, 'null']
+                            wire:
+                              type: string
+                              enum:
+                                - reasoning_effort
+                                - extra_body.reasoning
+                                - extra_body.thinking
+                                - none
+        '401':
+          $ref: '#/components/responses/InvalidCredentials'
+        '403':
+          $ref: '#/components/responses/ProxyForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /api/v1/health:
     get:
       operationId: health
@@ -637,6 +752,7 @@ components:
                 - rate_limited
                 - approval_channel_unavailable
                 - upstream_unavailable
+                - model_not_in_catalog
                 - internal_error
             message:
               type: string

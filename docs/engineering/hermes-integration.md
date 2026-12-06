@@ -38,6 +38,34 @@ secrets:
 
 `requires_hermes: ">=0.22.7"`.
 
+## Providers (the proxy, not the plugin)
+
+The plugin only supplies `direct` secrets. Model traffic goes through HCL's
+proxy, which Hermes reaches as a custom provider — one per route:
+
+```yaml
+providers:
+  hcl-opencode:
+    x-hcl-catalog: model-catalog       # written by hcl; Hermes ignores it
+    base_url: https://host:9443/proxy/opencode/v1
+    key_cmd: "\"/usr/local/bin/hcl\" --token --route opencode --config \"/etc/hcl/client.toml\""
+    ssl_ca_cert: /etc/hcl/ca.pem
+```
+
+`hcl write-hermes-config` generates that block from the server's model catalog
+(fetched over `GET /catalog` on the broker IPC, so no extra approval). Do not
+hand-edit it:
+
+- **both words of `key_cmd` are quoted** — Hermes runs it through
+  `subprocess.run(..., shell=True)`, so an unquoted `C:\Program Files\...`
+  splits at the space and the helper never starts;
+- **`ssl_ca_cert` is required** for a self-signed server — without it Hermes
+  rejects the TLS handshake and every turn fails as "Provider temporarily
+  unavailable", which looks exactly like a dead upstream.
+
+`hcl write-hermes-config --dry-run` prints the diff; a second run over its own
+output reports `changed: false`.
+
 ## Socket resolution
 
 `broker.fetch()` uses, in order:
@@ -52,9 +80,9 @@ present and wrong, the env var will not rescue it.
 
 ## IPC
 
-One line of JSON per request, one line per response. The request limit is 64 KiB
-(`MAX_LINE`), not 8 KiB. A larger response is an explicit `internal` error, not a
-truncated answer.
+One line of JSON per request, one line per response. The request limit is 256 KiB
+(`MAX_LINE`, 64 KiB before `GET /catalog` arrived), not 8 KiB. A larger response
+is an explicit `internal` error, not a truncated answer.
 
 Requests:
 
@@ -66,6 +94,12 @@ Requests:
 
 `health` reports route names and expiry; it never reports values. If a
 `direct`-only lease has no expiry, the field is omitted.
+
+`GET /catalog` (or `hcl write-hermes-config`) asks the broker to fetch
+`GET /api/v1/models` with its live lease and return the server's document
+verbatim. It carries metadata only — model ids, routes, context windows and
+thinking levels — never a lease token or a vault secret. The answer is
+`{"v":1,"catalog":{...}}`.
 
 ## Failure behaviour
 

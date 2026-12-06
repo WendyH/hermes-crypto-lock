@@ -92,6 +92,7 @@ fn fixture_with_approval(
         inject_format: "Bearer {secret}".to_string(),
         path_prefix: "/v1/".to_string(),
         allowed_methods: vec!["POST".to_string(), "GET".to_string()],
+        models_source: Default::default(),
     };
     let profile = ClientProfile {
         client_id: client_id.clone(),
@@ -109,6 +110,7 @@ fn fixture_with_approval(
         lease_ttl_seconds: 28_800,
         bind_lease_to_peer_ip: true,
         proxy_routes: BTreeMap::from([("openai".to_string(), route)]),
+        model_catalog: None,
         enabled: true,
     };
     let config = ServerConfig {

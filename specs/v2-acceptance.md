@@ -93,6 +93,7 @@ tags: [v2, acceptance, tests]
 | AC-V2-39 | Direct-секреты выдаются только после отдельного Approve в Telegram; прокси-секретов в конверте нет | план: secrets-approval | нет |
 | AC-V2-40 | Конверт расшифровывается только ключом клиента; чужой клиент и повторный GET получают отказ | план: secrets-envelope | нет |
 | AC-V2-41 | Брокер держит секреты в RAM `secrets_ttl`, после рестарта просит новое одобрение; молчание не ретраится | план: secrets-cache | нет |
+| AC-V2-42 | `hcl write-hermes-config` пишет `providers.hcl-<route>` с `key_cmd` в кавычках и `ssl_ca_cert` из `ca.pem`; второй прогон — `changed: false` | `write_hermes_config_quotes_key_cmd_and_sets_ssl_ca_cert`, `windows_key_cmd_paths_are_quoted`, `generator_is_idempotent` | покрыт |
 
 ## Ручной чек-лист перед релизом
 

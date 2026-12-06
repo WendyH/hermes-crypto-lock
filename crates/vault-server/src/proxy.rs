@@ -16,6 +16,7 @@ use axum::routing::any;
 use axum::Router;
 use chrono::Utc;
 use futures_util::StreamExt;
+use hcl_config::ModelsSource;
 use hcl_core::token::hash_lease_token;
 use secrecy::ExposeSecret;
 use tracing::{error, info, warn};
@@ -95,7 +96,7 @@ async fn proxy_request(
     }
 
     let normalized_path = normalize_path(&raw_path, &ctx)?;
-    if !normalized_path.starts_with(&route.path_prefix) {
+    if !path_matches_prefix(&normalized_path, &route.path_prefix) {
         return Err(ApiError::route_not_allowed(&ctx));
     }
 
@@ -105,6 +106,16 @@ async fn proxy_request(
         .check(&hcl_core::base64url::encode(&lease.token_hash))
         .map_err(|retry| ApiError::rate_limited(&ctx, retry))?;
 
+    // Model discovery: when the route declares a catalog source, the answer is
+    // built locally instead of reaching the upstream. `upstream` (the default)
+    // keeps the pass-through behaviour byte for byte.
+    if parts.method == axum::http::Method::GET
+        && route.models_source != ModelsSource::Upstream
+        && normalized_path == crate::catalog::models_path(route)
+    {
+        return Ok(crate::catalog::route_models(&state, &lease, &entry, &route_name, route).await);
+    }
+
     let mut url = route
         .upstream_url
         .join(normalized_path.trim_start_matches('/'))
@@ -112,6 +123,23 @@ async fn proxy_request(
             error!(?err, route = %route_name, "upstream URL join failed");
             ApiError::internal(&ctx)
         })?;
+    if !url
+        .path()
+        .starts_with(route.upstream_url.path().trim_end_matches('/'))
+    {
+        // `Url::join` replaces the last path segment when the base has no
+        // trailing slash: `https://api.example/provider` + `v1/chat` becomes
+        // `https://api.example/v1/chat`, silently dropping `/provider`. Reject the
+        // route instead of sending the request somewhere else; config validation
+        // flags the same shape at load time.
+        error!(
+            route = %route_name,
+            upstream = %route.upstream_url,
+            joined = %url,
+            "upstream_url needs a trailing slash; the last path segment would be lost"
+        );
+        return Err(ApiError::internal(&ctx));
+    }
     if let Some(query) = parts.uri.query() {
         url.set_query(Some(query));
     }
@@ -135,7 +163,21 @@ async fn proxy_request(
     })?;
 
     let upstream_headers = outbound_headers(&parts.headers, &route.inject_header, injected, &ctx)?;
-    let upstream_body = reqwest::Body::wrap_stream(body.into_data_stream());
+    // When the catalog governs this route, the top-level `model` is checked
+    // against it (and mapped to `upstream_model` when they differ). Every other
+    // body is forwarded untouched; a body over the budget is fail-open.
+    let catalog_view = crate::inspect::CatalogView::for_route(&entry.config, &route_name);
+    let upstream_body = crate::inspect::body_for_upstream(
+        &state,
+        &ctx,
+        &lease.client_id,
+        &route_name,
+        &parts.method,
+        &parts.headers,
+        body,
+        catalog_view,
+    )
+    .await?;
 
     let upstream_request = state
         .upstream_client
@@ -212,6 +254,28 @@ fn normalize_path(raw: &str, ctx: &RequestContext) -> Result<String, ApiError> {
         return Err(ApiError::route_not_allowed(ctx));
     }
     Ok(format!("/{trimmed}"))
+}
+
+/// `path_prefix` is a prefix of the **upstream** path, while the client's own
+/// base URL carries the same prefix (`https://h/proxy/<route>/v1` → request path
+/// `/v1/chat/completions`). A literal `starts_with` therefore rejects every
+/// documented client: with `path_prefix: "/v1/"` the path is `/v1/...` and never
+/// begins with `v1/`, so all proxied calls answered `403 route_not_allowed`.
+/// Accept the prefix with or without its leading/trailing slash; keeping the
+/// segment boundary means `/v10/...` still does not match `/v1`.
+fn path_matches_prefix(path: &str, prefix: &str) -> bool {
+    let bare = prefix.trim_matches('/');
+    let trimmed = path.trim_matches('/');
+    if bare.is_empty() {
+        return true;
+    }
+    if !trimmed.starts_with(bare) {
+        return false;
+    }
+    if trimmed.len() == bare.len() {
+        return true;
+    }
+    matches!(trimmed.as_bytes()[bare.len()], b'/' | b'?')
 }
 
 fn outbound_headers(
@@ -295,4 +359,56 @@ where
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_matches_prefix;
+    use url::Url;
+
+    #[test]
+    fn documented_prefix_allows_the_documented_client() {
+        // The regression: `"/v1/".starts_with` never matched `/v1/...`, so every
+        // proxied call answered 403 route_not_allowed.
+        assert!(path_matches_prefix("/v1/chat/completions", "/v1/"));
+        assert!(path_matches_prefix("/v1/models", "/v1/"));
+        assert!(path_matches_prefix("/v1", "/v1/"));
+    }
+
+    #[test]
+    fn prefix_keeps_the_segment_boundary() {
+        assert!(!path_matches_prefix("/v10/chat/completions", "/v1/"));
+        assert!(!path_matches_prefix("/openai-dev/chat", "/openai"));
+        assert!(path_matches_prefix("/openai/chat", "/openai"));
+    }
+
+    #[test]
+    fn root_prefix_allows_everything() {
+        assert!(path_matches_prefix("/anything", "/"));
+        assert!(path_matches_prefix("/", "/"));
+    }
+
+    /// The exact shape rejected at request time: `Url::join` treats a base
+    /// without a trailing slash as a file and drops its last segment.
+    #[test]
+    fn a_base_without_a_trailing_slash_loses_its_last_segment() {
+        let base = Url::parse("https://api.example/provider").unwrap();
+        let joined = base.join("v1/chat").unwrap();
+        assert_eq!(joined.as_str(), "https://api.example/v1/chat");
+        assert!(!joined.path().starts_with(base.path().trim_end_matches('/')));
+
+        let fixed = Url::parse("https://api.example/provider/").unwrap();
+        let joined = fixed.join("v1/chat").unwrap();
+        assert_eq!(joined.as_str(), "https://api.example/provider/v1/chat");
+        assert!(joined
+            .path()
+            .starts_with(fixed.path().trim_end_matches('/')));
+
+        // A bare origin has no path to lose, so the join is correct either way.
+        let origin = Url::parse("https://api.example.com").unwrap();
+        assert_eq!(
+            origin.join("v1/chat").unwrap().as_str(),
+            "https://api.example.com/v1/chat"
+        );
+    }
 }

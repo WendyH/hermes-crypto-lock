@@ -173,6 +173,7 @@ hcl secrets                # direct-секреты из RAM брокера
 hcl secrets --renew        # новое одобрение после deny/истечения
 hcl renew                  # попросить новое одобрение
 hcl activity               # сигнал из плагина Hermes
+hcl write-hermes-config    # каталог моделей → providers в config.yaml Hermes
 hcl logout                 # отозвать активный лиз
 hcl trust --pin <pin>      # обновить пин/CA после tls renew --new-key, без нового enrollment
 hcl doctor
@@ -222,6 +223,46 @@ broker:  running (pid 4242)
 Если direct-секретов нет — `{}`. Если grant отсутствует или истёк — код 5; deny — 6;
 unanswered — 7. `--renew` инициирует новое одобрение. Значения никогда не пишутся на диск
 и не попадают в логи.
+
+### `hcl write-hermes-config`
+
+Каталог моделей сервера проецируется в `config.yaml` Hermes Agent. Команда ничего не
+спрашивает и не ходит в approval: каталог отдаёт локальный брокер по своему живому лизу
+(`GET /catalog` по IPC), поэтому на уже одобренном хосте это обычная локальная операция.
+
+```bash
+hcl write-hermes-config --dry-run                  # diff в stderr, файл не меняется
+hcl write-hermes-config                            # записать
+hcl write-hermes-config --pin-thinking             # ещё и agent.reasoning_overrides
+hcl write-hermes-config --hermes-config /path/config.yaml
+```
+
+Путь по умолчанию: `$HERMES_HOME/config.yaml`, иначе `~/.hermes/config.yaml`, иначе
+`%LOCALAPPDATA%\hermes\config.yaml` (на Windows; `~/.hermes` без файла не создаётся, если
+конфиг есть в `%LOCALAPPDATA%\hermes`). На stdout — один JSON-объект:
+
+```json
+{"ok":true,"target":"...","written":true,"changed":true,"providers":["hcl-opencode"],
+ "models":7,"model_default_applied":true,"reasoning_effort_seeded":true,
+ "skipped_default":null,"conflicts":[],"diff":"--- current\n+++ after\n..."}
+```
+
+Гарантии merge:
+
+- провайдеры, созданные генератором, помечены `x-hcl-catalog: model-catalog`; чужие
+  провайдеры и незнакомые ключи файла не трогаются, а при коллизии имени наш получает
+  суффикс `-hcl`;
+- устаревшие наши записи (маршрут/лейбл ушёл из каталога) удаляются; повторный прогон по
+  своему же результату даёт те же байты (`changed: false`);
+- `model.provider`/`model.default` пишутся только если человек ещё не выбрал модель или
+  выбрал нашу; `agent.reasoning_effort` — только если его нет;
+- CRLF сохраняется, запись атомарная (`.yaml.tmp` + rename).
+
+Два поля провайдера — не «косметика»: `key_cmd` **заключается в кавычки целиком** (Hermes
+запускает его через `subprocess.run(..., shell=True)`, и путь с пробелом вроде
+`C:\Program Files\...` иначе не стартует), а `ssl_ca_cert` указывает на абсолютный путь к
+`ca.pem` клиента — без него self-signed сервер отвергается TLS-хендшейком и каждый ход
+падает как «Provider temporarily unavailable».
 
 ## Коды возврата
 
@@ -299,17 +340,33 @@ curl -fsSL "$BASE/install.sh" | bash -s -- --join 'hcl://join/...'
 
 ## Интеграция с Hermes
 
-Установщик пишет провайдеру:
+Провайдеров пишет `hcl write-hermes-config` (его вызывает установщик), а не установщик
+вручную. Один маршрут — один провайдер:
 
 ```yaml
-base_url: https://147.45.216.66:9443/proxy/opencode/v1
-key_cmd: "hcl token"
-ssl_ca_cert: C:\Users\<user>\AppData\Local\HCL\ca.pem
+providers:
+  hcl-opencode:
+    x-hcl-catalog: model-catalog
+    name: HCL (opencode)
+    base_url: https://147.45.216.66:9443/proxy/opencode/v1
+    api_mode: chat_completions
+    key_cmd: "\"C:\\Users\\<user>\\AppData\\Local\\HCL\\bin\\hcl.exe\" --token --route opencode --config \"C:\\Users\\<user>\\AppData\\Local\\HCL\\client.toml\""
+    ssl_ca_cert: C:\Users\<user>\AppData\Local\HCL\ca.pem
+    models:
+      deepseek/deepseek-v4.1-flash:
+        context_length: 272000
+        max_output_tokens: 64000
+        reasoning: true
+        reasoning_levels: [none, low, medium, high, xhigh, max]
+        reasoning_wire: reasoning_effort
 ```
 
-Установщик подставляет абсолютный путь к бинарю (`C:\Users\<user>\AppData\Local\HCL\hcl.exe
-token`), потому что гейтвей Hermes не наследует PATH пользователя. Вручную `key_cmd` можно
-оставить как `hcl token`, если бинарь в PATH.
+Обе части `key_cmd` в кавычках и путь к бинарю абсолютный, потому что гейтвей Hermes не
+наследует PATH пользователя и запускает `key_cmd` через `shell=True`. `ssl_ca_cert`
+обязателен для self-signed сервера 2.0. Вручную эти два поля не правятся: их выводит
+`hcl write-hermes-config` из `client.toml` и `ca.pem`.
+
+Установщик подставляет путь к бинарю сам; `--hermes-config` позволяет указать другой файл.
 
 Плагин на каждое сообщение пользователя вызывает `hcl activity` (fail-open, таймаут 2 с,
 секретов не читает). `hcl status --json` используется для health-индикатора. После установки

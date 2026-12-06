@@ -162,6 +162,15 @@ impl ApiError {
         )
     }
 
+    pub fn model_not_in_catalog(ctx: &RequestContext, model: &str) -> Self {
+        Self::new(
+            ctx,
+            StatusCode::BAD_REQUEST,
+            ErrorCode::ModelNotInCatalog,
+            format!("model '{model}' is not in this client's catalog"),
+        )
+    }
+
     pub fn upstream_unavailable(ctx: &RequestContext) -> Self {
         Self::new(
             ctx,

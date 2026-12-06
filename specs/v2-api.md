@@ -264,7 +264,10 @@ Authorization: Bearer hcl_l2_...
 2. Лиз `active`, не истёк, не отозван; клиент `enabled`.
 3. При `ip_binding` peer IP совпадает с IP одобрения — иначе `403 lease_ip_mismatch`.
 4. Метод входит в `methods` провайдера.
-5. `path` начинается с `path_prefix` — иначе `403 route_not_allowed`.
+5. `path` начинается с `path_prefix` — иначе `403 route_not_allowed`. Префикс
+   сравнивается по границе сегмента: `/v1/` и `/v1` матчат `/v1/chat/completions`,
+   но `/v10/...` — нет. `upstream_url` с путём обязан заканчиваться на `/`
+   (`https://api.example/provider/`), иначе последний сегмент терялся бы при join.
 
 Затем сервер удаляет `Authorization`, `X-HCL-Lease`, `Host` и hop-by-hop заголовки,
 подставляет `header: format` с секретом провайдера и проксирует запрос на
@@ -274,11 +277,35 @@ Authorization: Bearer hcl_l2_...
 Секрет провайдера не попадает ни в лиз, ни в ответ, ни в лог. Логируются метод, провайдер,
 статус, байты, длительность и lease id.
 
+### Каталог моделей
+
+`GET /api/v1/models`, lease-токен.
+
+Документ описывает только метаданные: версию формы (`version: 1`), `label`,
+`default_model`, `reject_unknown_models`, маршруты клиента (`name`, `base_url`,
+`path_prefix`, `models_source`) и модели (`id`, `route`, `upstream_model`,
+`display_name`, `api_mode`, `context_length`, `max_output_tokens`,
+`capabilities`, `thinking`). Ни значения секрета, ни имя ключа vault не рендерятся.
+Пустой `models` — валидный ответ: каталог ещё не задан.
+
+`GET <path_prefix>models` на маршруте с `models_source = catalog` отвечает локально
+в OpenAI-совместимой форме `{"object":"list","data":[{"id":...}]}` и не ходит на
+upstream; `merge` сначала спрашивает upstream и добавляет его id после каталоговых
+(падение upstream деградирует к каталогу, не к ошибке). `upstream` — прежний
+pass-through без изменений.
+
+При `reject_unknown_models = true` сервер проверяет верхнеуровневое поле `model`
+JSON-тела: неизвестная модель — `400 model_not_in_catalog`, известная с другим
+`upstream_model` переписывается побайтово только в значении `model`. Fail-open:
+тело больше `max_inspect_bytes`, не-JSON content type, тело без `model` или
+неразборчивый JSON форвардятся как есть.
+
 ## Ошибки
 
 | HTTP | Код | Когда |
 | --- | --- | --- |
 | 400 | `invalid_request` | Битое тело, неизвестный провайдер в запросе |
+| 400 | `model_not_in_catalog` | `model` не входит в каталог клиента при `reject_unknown_models` |
 | 401 | `invalid_credentials` | Неизвестный, отозванный или просроченный клиентский токен |
 | 401 | `invalid_enrollment` | Join-секрет неизвестен, использован или просрочен |
 | 403 | `client_disabled` | `enabled = false` |

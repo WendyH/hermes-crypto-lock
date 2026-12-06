@@ -117,12 +117,24 @@ pub async fn serve(explicit: Option<PathBuf>) -> Result<(), u8> {
     let shutdown_signal = async {
         #[cfg(unix)]
         {
+            // A layout with no `SIGHUP` handler is killed by the signal — that is
+            // what made `systemctl reload hcl-server` (ExecReload=kill -HUP) stop
+            // the service instead of reloading it. The config watcher
+            // (`watch_config`) owns reloads; SIGHUP is intercepted and ignored
+            // here so the documented `ExecReload` can never terminate the server.
+            let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+                .expect("install SIGHUP handler");
             let mut terminate =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .expect("install SIGTERM handler");
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = terminate.recv() => {}
+            loop {
+                tokio::select! {
+                    _ = hangup.recv() => {
+                        info!("SIGHUP received; the config watcher reloads server.yaml on change");
+                    }
+                    _ = tokio::signal::ctrl_c() => break,
+                    _ = terminate.recv() => break,
+                }
             }
         }
         #[cfg(not(unix))]

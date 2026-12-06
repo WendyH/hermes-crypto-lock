@@ -171,6 +171,25 @@ impl ApiClient {
         parse_json(response).await
     }
 
+    /// The client's model catalog, fetched with a live lease. Metadata only:
+    /// ids, routes, context windows and thinking vocabulary — never a secret.
+    pub async fn catalog(&self, lease_token: &str) -> Result<serde_json::Value, ClientError> {
+        let request = self
+            .http
+            .get(self.endpoint("api/v1/models"))
+            .header("x-hcl-lease-token", lease_token)
+            .timeout(Duration::from_secs(10));
+        let response = request.send().await.map_err(|err| {
+            if err.is_timeout() {
+                ClientError::Timeout(err.to_string())
+            } else {
+                network_error(err)
+            }
+        })?;
+        let response = self.check(response).await?;
+        parse_json(response).await
+    }
+
     pub async fn ack(&self, session_id: &str) -> Result<(), ClientError> {
         let request = self
             .http

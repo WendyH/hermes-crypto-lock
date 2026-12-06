@@ -110,6 +110,19 @@ pub async fn token_response(
     call_broker(&broker.socket, &request, Duration::from_secs(5)).await
 }
 
+/// Ask the broker for the model catalog over its local IPC endpoint. The
+/// broker holds the live lease, so this works while a lease is active and never
+/// touches the network itself.
+pub async fn catalog_response(config: &ClientConfig) -> Result<ipc::CatalogResponse, ClientError> {
+    let broker = broker_config(config)?;
+    call_broker(
+        &broker.socket,
+        &ipc::Request::Catalog,
+        Duration::from_secs(30),
+    )
+    .await
+}
+
 /// One-off read of the `direct` secrets, then the broker drops them.
 async fn print_secrets(config: &ClientConfig) -> Result<(), ClientError> {
     let broker = broker_config(config)?;

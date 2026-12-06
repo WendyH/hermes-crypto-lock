@@ -18,7 +18,12 @@ use crate::guard::SensitiveBytes;
 pub const IPC_VERSION: u8 = 1;
 /// Must stay in sync with the plugin's limit; a larger response is refused
 /// before anything secret leaves the broker.
-pub const MAX_LINE: usize = 64 * 1024;
+///
+/// Raised from 64 KiB to 256 KiB for `GET /catalog`: a model catalog is
+/// metadata bounded by the server config, and a large deployment (100+ models
+/// with thinking levels) does not fit into 64 KiB. Old callers only ever *send*
+/// short lines, so this stays backward compatible in both directions.
+pub const MAX_LINE: usize = 256 * 1024;
 
 pub const ERROR_LEASE_EXPIRED: &str = "lease_expired_or_revoked";
 pub const ERROR_ROUTE_NOT_ALLOWED: &str = "route_not_allowed";
@@ -42,6 +47,10 @@ pub enum Request {
     /// A new message in the agent's chat. The broker may use it to start one
     /// new approval after an unanswered request; it never mints a token.
     Activity,
+    /// The client's model catalog (`GET /api/v1/models`), fetched by the broker
+    /// with its live lease. Metadata only — the generator projects it into the
+    /// Hermes config and never writes a secret.
+    Catalog,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -89,6 +98,7 @@ impl Request {
             }
             ("GET", "/secrets") if params.is_empty() => Ok(Self::Secrets),
             ("GET", "/health") if params.is_empty() => Ok(Self::Health),
+            ("GET", "/catalog") if params.is_empty() => Ok(Self::Catalog),
             ("POST", "/renew") if params.is_empty() => Ok(Self::Renew),
             ("POST", "/activity") if params.is_empty() => Ok(Self::Activity),
             _ => Err(ProtocolError::Malformed),
@@ -104,6 +114,7 @@ impl Request {
             Self::Health => format!("GET /health?v={IPC_VERSION}"),
             Self::Renew => format!("POST /renew?v={IPC_VERSION}"),
             Self::Activity => format!("POST /activity?v={IPC_VERSION}"),
+            Self::Catalog => format!("GET /catalog?v={IPC_VERSION}"),
         }
     }
 }
@@ -173,6 +184,13 @@ pub struct RenewResponse {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lease_expires_at: Option<String>,
+}
+
+/// Answer to `GET /catalog`: the server's catalog document, verbatim.
+#[derive(Serialize, Deserialize)]
+pub struct CatalogResponse {
+    pub v: u8,
+    pub catalog: serde_json::Value,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -488,6 +506,10 @@ mod tests {
             Request::parse("POST /activity?v=1").unwrap(),
             Request::Activity
         );
+        assert_eq!(
+            Request::parse("GET /catalog?v=1").unwrap(),
+            Request::Catalog
+        );
     }
 
     #[test]
@@ -533,6 +555,7 @@ mod tests {
             Request::Health,
             Request::Renew,
             Request::Activity,
+            Request::Catalog,
         ] {
             assert_eq!(Request::parse(&request.to_line()).unwrap(), request);
         }

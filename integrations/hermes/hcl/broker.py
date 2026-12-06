@@ -9,7 +9,9 @@ import sys
 from typing import Any, Mapping, Optional
 
 IPC_VERSION = 1
-MAX_LINE = 64 * 1024
+# Matches `ipc::MAX_LINE` in the Rust client. 256 KiB, not 64 KiB: a model
+# catalog (100+ models with thinking levels) does not fit into 64 KiB.
+MAX_LINE = 256 * 1024
 
 LOGGER = logging.getLogger("hermes.secrets.hcl")
 

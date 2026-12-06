@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    BrokerConfig, ClientConfig, ClientProfile, ClientTlsConfig, ConfigError, LimitsConfig,
-    LogConfig, ServerConfig, SpkiPin, TelegramRouting, TlsConfig, TlsVersion, UpstreamRoute,
+    BrokerConfig, CatalogModel, ClientConfig, ClientProfile, ClientTlsConfig, ConfigError,
+    LimitsConfig, LogConfig, ModelCatalog, ModelsSource, ServerConfig, SpkiPin, TelegramRouting,
+    TlsConfig, TlsVersion, UpstreamRoute,
 };
 
 // ---------------------------------------------------------------------------
@@ -107,6 +108,38 @@ pub struct ProviderSection {
     pub path_prefix: String,
     #[serde(default = "default_methods")]
     pub methods: Vec<String>,
+    /// `upstream` (default), `catalog` or `merge`: who answers
+    /// `GET <path_prefix>models` on this provider's routes.
+    #[serde(default)]
+    pub models_source: ModelsSource,
+}
+
+/// Per-client model catalog. Metadata only: no secret material.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogSection {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default = "default_true")]
+    pub reject_unknown_models: bool,
+    #[serde(default = "default_inspect_bytes")]
+    pub max_inspect_bytes: u64,
+    #[serde(default)]
+    pub models: Vec<CatalogModel>,
+}
+
+impl CatalogSection {
+    fn to_internal(&self) -> ModelCatalog {
+        ModelCatalog {
+            label: self.label.clone(),
+            default_model: self.default_model.clone(),
+            reject_unknown_models: self.reject_unknown_models,
+            max_inspect_bytes: self.max_inspect_bytes,
+            models: self.models.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -213,6 +246,9 @@ pub struct ClientSection {
     pub created: Option<DateTime<Utc>>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Optional model catalog this client may select from.
+    #[serde(default)]
+    pub catalog: Option<CatalogSection>,
     /// Internal: where the encrypted per-client container lives.
     #[serde(default)]
     pub vault_file: Option<PathBuf>,
@@ -394,6 +430,7 @@ impl ServerFile {
                         inject_format: provider.format.clone(),
                         path_prefix: provider.path_prefix.clone(),
                         allowed_methods: provider.methods.clone(),
+                        models_source: provider.models_source,
                     },
                 );
             }
@@ -440,12 +477,13 @@ impl ServerFile {
                 lease_ttl_seconds: lease_ttl.min(u32::MAX as u64) as u32,
                 bind_lease_to_peer_ip: section.ip_binding.unwrap_or(self.defaults.ip_binding),
                 proxy_routes,
+                model_catalog: section.catalog.as_ref().map(CatalogSection::to_internal),
                 enabled: section.enabled,
             });
         }
 
         Ok(ServerConfig {
-            version: 1,
+            version: 2,
             public_base_url,
             bind,
             metrics_bind: None,
@@ -606,6 +644,9 @@ fn default_prefix() -> String {
 fn default_methods() -> Vec<String> {
     vec!["GET".to_string(), "POST".to_string()]
 }
+fn default_inspect_bytes() -> u64 {
+    64 * 1024
+}
 fn default_session() -> String {
     "2m".to_string()
 }
@@ -686,7 +727,7 @@ token_hash = "blake3$7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126
         std::env::set_var("HCL_TEST_BOT_TOKEN", "123:abc");
         let file = sample();
         let internal = file.to_internal().unwrap();
-        assert_eq!(internal.version, 1);
+        assert_eq!(internal.version, 2);
         assert_eq!(internal.bind.to_string(), "0.0.0.0:9443");
         assert_eq!(internal.clients.len(), 1);
         let client = &internal.clients[0];
@@ -782,5 +823,125 @@ client_id = "01jex3k8q9v7m2n4p6r8t0w2xz"
         assert!(!internal.tls.verify_platform_roots);
         assert_eq!(internal.tls.pin_sha256.len(), 1);
         assert!(internal.broker.is_some());
+    }
+
+    #[test]
+    fn catalog_and_models_source_survive_the_round_trip() {
+        std::env::set_var("HCL_TEST_BOT_TOKEN", "123:abc");
+        let file: ServerFile = toml::from_str(
+            r#"
+[server]
+listen = "0.0.0.0:9443"
+url = "https://vault.example.com:9443"
+
+[telegram]
+bot_token = "env:HCL_TEST_BOT_TOKEN"
+chat_id = -1001234567890
+approvers = [111111111]
+
+[providers.openai]
+upstream = "https://api.openai.com"
+secret = "OPENAI_API_KEY"
+header = "Authorization"
+format = "Bearer {secret}"
+path_prefix = "/v1/"
+models_source = "catalog"
+
+[providers.anthropic]
+upstream = "https://api.anthropic.com"
+secret = "ANTHROPIC_API_KEY"
+header = "x-api-key"
+format = "{secret}"
+path_prefix = "/v1/"
+models_source = "merge"
+
+[defaults]
+providers = ["openai", "anthropic"]
+
+[clients.demo]
+label = "demo"
+token_hash = "blake3$7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069"
+
+[clients.demo.catalog]
+label = "Work"
+default_model = "gpt-6-sol"
+reject_unknown_models = true
+max_inspect_bytes = 32768
+
+[[clients.demo.catalog.models]]
+id = "gpt-6-sol"
+route = "openai"
+context_length = 272000
+
+[[clients.demo.catalog.models]]
+id = "claude-opus-4.6"
+route = "anthropic"
+upstream_model = "claude-opus-4-6"
+display_name = "Claude Opus 4.6"
+api_mode = "chat_completions"
+context_length = 200000
+max_output_tokens = 32000
+
+[[clients.demo.catalog.models]]
+id = "gpt-6-sol"
+route = "openai"
+context_length = 1
+"#,
+        )
+        .unwrap();
+        let internal = file.to_internal().unwrap();
+        assert_eq!(internal.version, 2);
+        let profile = &internal.clients[0];
+        assert_eq!(
+            profile.proxy_routes["openai"].models_source,
+            ModelsSource::Catalog
+        );
+        assert_eq!(
+            profile.proxy_routes["anthropic"].models_source,
+            ModelsSource::Merge
+        );
+
+        let catalog = profile.model_catalog.as_ref().unwrap();
+        assert_eq!(catalog.label.as_deref(), Some("Work"));
+        assert_eq!(catalog.default_model.as_deref(), Some("gpt-6-sol"));
+        assert!(catalog.reject_unknown_models);
+        assert_eq!(catalog.max_inspect_bytes, 32_768);
+        assert_eq!(catalog.models.len(), 3);
+        assert_eq!(catalog.models_for_route("openai").count(), 2);
+        let claude = catalog.model("claude-opus-4.6").unwrap();
+        assert_eq!(claude.upstream_id(), "claude-opus-4-6");
+        assert_eq!(claude.display_name.as_deref(), Some("Claude Opus 4.6"));
+        assert_eq!(claude.api_mode, Some(crate::ModelApiMode::ChatCompletions));
+        assert!(claude.capabilities.tools);
+
+        // The duplicate id and the unknown route are rejected by validation.
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = internal;
+        config.clients[0].vault_file_path = dir.path().join("v.vault");
+        let err = config.validate(&[7u8; 32]).unwrap_err().to_string();
+        assert!(err.contains("duplicate model id 'gpt-6-sol'"), "{err}");
+
+        // A provider that declares no `models_source` keeps the pass-through.
+        let plain = toml::from_str::<ServerFile>(
+            r#"
+[server]
+listen = "0.0.0.0:9443"
+url = "https://vault.example.com:9443"
+
+[telegram]
+bot_token = "x"
+chat_id = -1
+approvers = [1]
+
+[providers.openai]
+upstream = "https://api.openai.com"
+secret = "OPENAI_API_KEY"
+header = "Authorization"
+format = "Bearer {secret}"
+"#,
+        )
+        .unwrap();
+        let internal = plain.to_internal().unwrap();
+        assert!(internal.clients.is_empty(), "no client is enrolled yet");
     }
 }

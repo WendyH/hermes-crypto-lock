@@ -988,6 +988,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "clap",
+ "dirs",
  "getrandom 0.4.3",
  "hcl-config",
  "hcl-core",

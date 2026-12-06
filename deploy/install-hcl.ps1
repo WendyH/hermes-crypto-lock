@@ -18,7 +18,9 @@ param(
     [string]$Pin = $env:HCL_PIN,
     [string]$ClientId = $env:HCL_CLIENT_ID,
     [string]$CaFile = $env:HCL_CA_FILE,
+    [string]$HermesHome = $(if ($env:HERMES_HOME) { $env:HERMES_HOME } else { Join-Path $env:LOCALAPPDATA "hermes" }),
     [switch]$SkipJoin,
+    [switch]$SkipHermes,
     [switch]$NoBroker,
     [switch]$NoPath,
     [switch]$Force
@@ -126,6 +128,37 @@ if (-not $NoBroker) {
     Invoke-Hcl @("--config", $ConfigPath, "broker", "--install")
 }
 
+# The Hermes provider block is what makes the agent usable at all: without
+# `providers.hcl-<route>` Hermes never talks to the proxy. `hcl` writes it from
+# the server catalog, including the quoted `key_cmd` and `ssl_ca_cert` derived
+# from the client's ca.pem — do not hand-write that block here, the quoting is
+# load-bearing.
+#
+# This runs outside the broker block on purpose: it is safe to re-run once the
+# lease is approved, and its failure must never fail the install.
+if (-not $SkipHermes -and (Test-Path -LiteralPath $ConfigPath)) {
+    $hermesConfig = Join-Path $HermesHome "config.yaml"
+    if (-not (Test-Path -LiteralPath $hermesConfig)) {
+        Write-Step "no Hermes config at $hermesConfig; skipping the provider block (pass -HermesHome to point at it)"
+    } else {
+        Write-Step "writing the HCL providers into $hermesConfig"
+        # A broker that is still waiting for approval has no catalog yet. That
+        # is normal right after install: report a warning and let the human
+        # approve in Telegram, then re-run `hcl write-hermes-config`.
+        $hclOut = try {
+            & $HclExe --config $ConfigPath write-hermes-config --hermes-config $hermesConfig 2>&1
+        } catch {
+            "hcl write-hermes-config failed: $($_.Exception.Message)"
+        }
+        $hclOut | ForEach-Object { Write-Host "    $_" }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "hcl write-hermes-config exited with $LASTEXITCODE; approve the broker in Telegram and run: `"$HclExe`" --config `"$ConfigPath`" write-hermes-config"
+        }
+    }
+} elseif ($SkipHermes) {
+    Write-Step "skipping the Hermes provider block (-SkipHermes)"
+}
+
 if (Test-Path -LiteralPath $ConfigPath) {
     Write-Step "running diagnostics"
     Invoke-Hcl @("--config", $ConfigPath, "doctor", "--json")
@@ -136,3 +169,6 @@ Write-Host ""
 Write-Host "Done. Next:"
 Write-Host "  hcl status"
 Write-Host "  hcl token"
+if ($SkipHermes -or $NoBroker) {
+    Write-Host "  hcl write-hermes-config   # add the HCL models to Hermes"
+}

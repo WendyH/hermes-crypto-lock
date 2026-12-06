@@ -41,6 +41,21 @@ pub struct TokenArgs {
 }
 
 #[derive(Args, Debug)]
+pub struct WriteHermesConfigArgs {
+    /// Target Hermes `config.yaml` (default: `$HERMES_HOME/config.yaml`, else
+    /// `~/.hermes/config.yaml`, else `%LOCALAPPDATA%\hermes\config.yaml`).
+    #[arg(long, value_name = "PATH")]
+    pub hermes_config: Option<PathBuf>,
+    /// Show the diff and write nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Also pin `agent.reasoning_overrides` from the catalog defaults. Off by
+    /// default: a per-model override shadows Hermes' global `/reasoning`.
+    #[arg(long)]
+    pub pin_thinking: bool,
+}
+
+#[derive(Args, Debug)]
 pub struct BrokerArgs {
     #[arg(long)]
     pub install: bool,
@@ -478,6 +493,135 @@ pub fn token(explicit: Option<PathBuf>, args: TokenArgs) -> Result<i32> {
     run_mode(&config, Mode::Token { route: provider })
 }
 
+/// `hcl write-hermes-config`: fetch the catalog over the broker's local IPC and
+/// project it into Hermes' `config.yaml`.
+///
+/// The catalog comes from the broker (which holds the lease), never from a
+/// fresh network login: this must work on a host that is already approved and
+/// must not trigger a new Telegram approval. `key_cmd` is written with the
+/// `hcl` binary and this client's `client.toml`, and every provider gets
+/// `ssl_ca_cert` from the client's `ca.pem`, so Hermes trusts the self-signed
+/// server without `ssl_verify: false`.
+pub fn write_hermes_config(explicit: Option<PathBuf>, args: WriteHermesConfigArgs) -> Result<i32> {
+    let (config_path, _file, config) = client_config(explicit)?;
+    let response = runtime()?
+        .block_on(vault_client::run::catalog_response(&config))
+        .map_err(|err| msg(err.to_string()))?;
+    let ca_path = config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("ca.pem");
+
+    let target = args
+        .hermes_config
+        .clone()
+        .unwrap_or_else(default_hermes_config);
+    let ca_file = ca_path.is_file().then(|| absolute(&ca_path)).flatten();
+    let options = crate::hermes_config::Options {
+        target,
+        vault_config: absolute(&config_path).unwrap_or_else(|| config_path.clone()),
+        binary: std::env::current_exe()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|_| "hcl".to_string()),
+        ca_file,
+        pin_thinking: args.pin_thinking,
+        dry_run: args.dry_run,
+    };
+    let plan = crate::hermes_config::apply(&response.catalog, &options)
+        .map_err(|err| msg(err.to_string()))?;
+    let summary = plan.to_json(&options);
+    util::json(&summary)?;
+    if !plan.diff.is_empty() {
+        eprintln!();
+        eprintln!("{}", plan.diff);
+    }
+    let target = options.target.display();
+    if args.dry_run {
+        eprintln!(
+            "Dry run: `{target}` not changed. {}",
+            if plan.changed {
+                "The diff above is what would be written."
+            } else {
+                "The file already matches the catalog."
+            }
+        );
+    } else if plan.changed {
+        eprintln!(
+            "Wrote the catalog to `{target}`: providers {}. Pick a model with `hermes model` or /model.",
+            plan.providers.join(", ")
+        );
+    } else {
+        eprintln!("`{target}` already matches the catalog; nothing changed.");
+    }
+    if let Some(reason) = &plan.skipped_default {
+        eprintln!(
+            "The catalog's default model was not applied: {reason}. Providers and models were written; the choice stays yours."
+        );
+    }
+    Ok(0)
+}
+
+/// `$HERMES_HOME/config.yaml`, else `~/.hermes/config.yaml`, else
+/// `%LOCALAPPDATA%\hermes\config.yaml` on Windows.
+///
+/// `%LOCALAPPDATA%\hermes` (lowercase) is the Hermes default on Windows and what
+/// the installers use; `%LOCALAPPDATA%\Hermes` does not exist. The documented
+/// order is kept, with one concession to real installs: when `~/.hermes` has no
+/// config but `%LOCALAPPDATA%\hermes` does, the latter wins — otherwise a bare
+/// `hcl write-hermes-config` on Windows would create an unused `~/.hermes`.
+pub fn default_hermes_config() -> PathBuf {
+    resolve_hermes_config(
+        std::env::var_os("HERMES_HOME"),
+        dirs::home_dir(),
+        local_app_data(),
+    )
+}
+
+fn local_app_data() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    } else {
+        None
+    }
+}
+
+fn resolve_hermes_config(
+    hermes_home: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+    local_app_data: Option<PathBuf>,
+) -> PathBuf {
+    if let Some(home) = hermes_home.filter(|value| !value.is_empty()) {
+        return PathBuf::from(home).join("config.yaml");
+    }
+    if let Some(home) = &home {
+        let candidate = home.join(".hermes").join("config.yaml");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    if let Some(local) = &local_app_data {
+        let candidate = local.join("hermes").join("config.yaml");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    home.map(|home| home.join(".hermes").join("config.yaml"))
+        .or_else(|| local_app_data.map(|local| local.join("hermes").join("config.yaml")))
+        .unwrap_or_else(|| PathBuf::from("config.yaml"))
+}
+
+/// `key_cmd` must keep working from any cwd, so the paths it carries are
+/// absolute. A relative `client.toml` would resolve against Hermes' cwd.
+fn absolute(path: &Path) -> Option<PathBuf> {
+    if path.is_absolute() {
+        return Some(path.to_path_buf());
+    }
+    let current = std::env::current_dir().ok()?;
+    Some(current.join(path))
+}
+
 pub fn secrets(explicit: Option<PathBuf>) -> Result<i32> {
     let (_config_path, _file, config) = client_config(explicit)?;
     run_mode(&config, Mode::Secrets)
@@ -747,6 +891,68 @@ pub fn doctor(explicit: Option<PathBuf>, args: DoctorArgs) -> Result<i32> {
         }
     }
     Ok(if checks.iter().all(|c| c.ok) { 0 } else { 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hermes_config_follows_the_documented_order() {
+        // `$HERMES_HOME` wins outright, even when both fallbacks exist.
+        assert_eq!(
+            resolve_hermes_config(
+                Some(std::ffi::OsString::from("/srv/hermes")),
+                Some(PathBuf::from("/home/u")),
+                Some(PathBuf::from("/local")),
+            ),
+            PathBuf::from("/srv/hermes/config.yaml")
+        );
+        // An empty `HERMES_HOME` is the same as unset (`env::var_os` reads it
+        // as empty when the shell exported `HERMES_HOME=`).
+        assert_eq!(
+            resolve_hermes_config(
+                Some(std::ffi::OsString::new()),
+                Some(PathBuf::from("/home/u")),
+                None,
+            ),
+            PathBuf::from("/home/u/.hermes/config.yaml")
+        );
+    }
+
+    #[test]
+    fn an_existing_hermes_home_beats_a_nonexistent_one() {
+        // On Windows `~/.hermes` usually does not exist while
+        // `%LOCALAPPDATA%\hermes` does; the default must not point at the
+        // former and silently create it.
+        let home = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".hermes")).unwrap();
+        std::fs::write(home.path().join(".hermes/config.yaml"), "version: 12\n").unwrap();
+        std::fs::create_dir_all(local.path().join("hermes")).unwrap();
+        std::fs::write(local.path().join("hermes/config.yaml"), "version: 12\n").unwrap();
+
+        // Both exist: the documented order (`~/.hermes`) wins.
+        assert_eq!(
+            resolve_hermes_config(
+                None,
+                Some(home.path().to_path_buf()),
+                Some(local.path().to_path_buf()),
+            ),
+            home.path().join(".hermes/config.yaml")
+        );
+
+        // Only `%LOCALAPPDATA%\hermes`: that one wins.
+        std::fs::remove_dir_all(home.path().join(".hermes")).unwrap();
+        assert_eq!(
+            resolve_hermes_config(
+                None,
+                Some(home.path().to_path_buf()),
+                Some(local.path().to_path_buf()),
+            ),
+            local.path().join("hermes/config.yaml")
+        );
+    }
 }
 
 // Silence unused import on platforms where a helper is not used.

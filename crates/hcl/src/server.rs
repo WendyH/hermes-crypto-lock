@@ -530,6 +530,7 @@ fn client_add(config_path: &Path, file: &mut ServerFile, args: ClientAddArgs) ->
             token_hash: Some(token_hash),
             created: Some(Utc::now()),
             enabled: true,
+            catalog: None,
             vault_file: Some(vault_path.clone()),
         },
     );
@@ -859,6 +860,7 @@ fn provider_command(explicit: Option<PathBuf>, args: ProviderArgs) -> Result<i32
                     format: args.format,
                     path_prefix: args.path_prefix,
                     methods: args.methods,
+                    models_source: Default::default(),
                 },
             );
             if !file.defaults.providers.contains(&args.name) {

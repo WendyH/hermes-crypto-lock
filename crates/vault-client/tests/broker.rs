@@ -182,6 +182,32 @@ async fn request(harness: &Harness, line: &str) -> serde_json::Value {
     serde_json::from_str(text).unwrap()
 }
 
+/// Without a live lease there is nothing to send to the server, so the broker
+/// must refuse before it opens a connection.
+#[tokio::test]
+async fn the_catalog_needs_a_live_lease_and_a_proxy_route() {
+    let expired = harness(vec![payload(
+        "hcl_lease_expired",
+        "s3cret",
+        ChronoDuration::seconds(-1),
+    )])
+    .await;
+    let answer = request(&expired, "GET /catalog?v=1").await;
+    assert_eq!(answer["ok"], false);
+    assert_eq!(answer["error"]["code"], "lease_expired_or_revoked");
+
+    // A direct-only lease has no route the server could answer for.
+    let direct = harness(vec![ClientOutput {
+        lease_expires_at: None,
+        proxies: BTreeMap::new(),
+        secrets: BTreeMap::from([("LOCAL_DB_PASS".to_string(), "s3cret".to_string())]),
+    }])
+    .await;
+    let answer = request(&direct, "GET /catalog?v=1").await;
+    assert_eq!(answer["ok"], false);
+    assert_eq!(answer["error"]["code"], "route_not_allowed");
+}
+
 #[tokio::test]
 async fn token_is_served_from_memory_and_scoped_to_the_route() {
     let harness = harness(vec![payload(
@@ -850,7 +876,9 @@ async fn a_revoked_broker_stops_handing_out_direct_secrets() {
 
 #[tokio::test]
 async fn an_oversized_secret_set_is_an_explicit_error_not_a_truncated_answer() {
-    let huge = "x".repeat(70 * 1024);
+    // `MAX_LINE` is 256 KiB (raised for `GET /catalog`), so the set must be
+    // larger than that to exercise the refusal rather than the transport.
+    let huge = "x".repeat(300 * 1024);
     let harness = harness(vec![payload(
         "hcl_lease_test",
         &huge,

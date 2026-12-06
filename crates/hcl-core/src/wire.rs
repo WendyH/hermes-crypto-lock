@@ -166,6 +166,8 @@ pub enum ErrorCode {
     RateLimited,
     ApprovalChannelUnavailable,
     UpstreamUnavailable,
+    /// The request's `model` is not in the client's catalog.
+    ModelNotInCatalog,
     InternalError,
 }
 
@@ -189,6 +191,7 @@ impl ErrorCode {
             Self::RateLimited => "rate_limited",
             Self::ApprovalChannelUnavailable => "approval_channel_unavailable",
             Self::UpstreamUnavailable => "upstream_unavailable",
+            Self::ModelNotInCatalog => "model_not_in_catalog",
             Self::InternalError => "internal_error",
         }
     }

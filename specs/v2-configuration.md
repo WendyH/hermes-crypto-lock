@@ -137,6 +137,7 @@ enabled = true
 | `format` | да | Шаблон с ровно одним `{secret}` |
 | `path_prefix` | да | Префикс пути, который разрешён после `/proxy/<name>` |
 | `methods` | нет | По умолчанию `["GET", "POST"]`; `["*"]` запрещён |
+| `models_source` | нет | Кто отвечает `GET <path_prefix>models`: `upstream` (по умолчанию), `catalog` или `merge`. Не `upstream` требует `GET` в `methods` и каталог с моделями этого провайдера |
 
 Провайдеры задаются один раз. Клиент видит только имя провайдера и не может влиять на
 upstream, заголовок или секрет.
@@ -160,6 +161,44 @@ upstream, заголовок или секрет.
 | `token_hash` | при создании клиента | `blake3$...`; руками не редактируется |
 | `created` | при создании клиента | ISO-8601, информационно |
 | `enabled` | `true` | `false` немедленно инвалидирует токен и лизы |
+
+#### `[clients.<id>.catalog]`
+
+Необязательный каталог моделей: что хосту разрешено выбирать, а не как до него дотянуться.
+Только метаданные — ни секретов, ни новых ключей в vault. Требует `version = 2`.
+
+```toml
+[clients.demo.catalog]
+label = "Work"                       # имя провайдера для человека, по умолчанию "HCL"
+default_model = "gpt-6-sol"          # обязано быть одним из models[].id
+reject_unknown_models = true         # 400 model_not_in_catalog на чужую модель
+max_inspect_bytes = 65536            # 0 выключает проверку; не больше 1 MiB
+
+[[clients.demo.catalog.models]]
+id = "claude-opus-4.6"               # ровно то, что агент кладёт в `model`
+route = "anthropic"                  # существующий провайдер клиента
+upstream_model = "claude-opus-4-6"   # отправить вместо id, если отличается
+display_name = "Claude Opus 4.6"
+api_mode = "chat_completions"        # chat_completions | anthropic_messages | codex_responses
+context_length = 200000              # обязателен, больше нуля
+max_output_tokens = 32000            # не больше context_length
+
+[clients.demo.catalog.models.capabilities]
+vision = true
+tools = true
+reasoning = true                     # по умолчанию — «есть thinking.supported»
+
+[clients.demo.catalog.models.thinking]
+supported = ["none", "low", "medium", "high"]
+default = "medium"                   # обязан входить в supported
+wire = "extra_body.reasoning"        # reasoning_effort | extra_body.reasoning | extra_body.thinking | none
+```
+
+Каталог валидируется при загрузке: уникальные `id`, известный `route`, ненулевой
+`context_length`, `default_model` из списка, уровни только из словаря Hermes
+(`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`).
+Тело больше `max_inspect_bytes`, не-JSON, без поля `model` или неразбираемое
+форвардится без проверки: валидация никогда не отклоняет запрос, который прошёл бы раньше.
 
 Ключ таблицы — ULID, а не label: переименование не ломает токен и лизы. `hcl client ls`
 показывает label, ULID и политику; `hcl client rename` меняет только label.

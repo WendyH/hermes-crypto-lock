@@ -65,8 +65,10 @@ fn harness() -> Harness {
                 inject_format: "Bearer {secret}".to_string(),
                 path_prefix: "/v1/".to_string(),
                 allowed_methods: vec!["POST".to_string()],
+                models_source: Default::default(),
             },
         )]),
+        model_catalog: None,
         enabled: true,
     };
     let config = ServerConfig {

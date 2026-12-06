@@ -5,6 +5,14 @@ use std::time::Duration;
 
 const STATES: [&str; 5] = ["approved", "denied", "expired", "cancelled", "consumed"];
 const TELEGRAM_KINDS: [&str; 3] = ["unavailable", "rate_limited", "recipient_missing"];
+/// Why `model` inspection was skipped on a request that the catalog governs.
+const INSPECT_SKIPS: [&str; 5] = [
+    "method",
+    "content_type",
+    "oversized",
+    "not_json",
+    "no_model",
+];
 const BUCKETS_SECONDS: [f64; 8] = [0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0];
 
 #[derive(Default)]
@@ -35,6 +43,10 @@ pub struct Metrics {
     approval_latency: Histogram,
     vault_decrypt_errors: AtomicU64,
     telegram_send_errors: [AtomicU64; TELEGRAM_KINDS.len()],
+    catalog_served: AtomicU64,
+    model_not_in_catalog: AtomicU64,
+    model_rewritten: AtomicU64,
+    inspect_skipped: [AtomicU64; INSPECT_SKIPS.len()],
 }
 
 impl Metrics {
@@ -63,6 +75,30 @@ impl Metrics {
     pub fn telegram_send_error(&self, kind: &str) {
         if let Some(index) = TELEGRAM_KINDS.iter().position(|s| *s == kind) {
             self.telegram_send_errors[index].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// One model-catalog answer, on either surface (`/api/v1/models` or a
+    /// locally served `<path_prefix>models`).
+    pub fn catalog_served(&self) {
+        self.catalog_served.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A proxied request named a model the catalog does not list.
+    pub fn model_not_in_catalog(&self) {
+        self.model_not_in_catalog.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A proxied request carried `model` and the catalog asked for another
+    /// upstream id, so the body was rewritten in place.
+    pub fn model_rewritten(&self) {
+        self.model_rewritten.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Inspection was not applied. Always fail-open: the request still goes on.
+    pub fn inspect_skipped(&self, reason: &str) {
+        if let Some(index) = INSPECT_SKIPS.iter().position(|known| *known == reason) {
+            self.inspect_skipped[index].fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -122,6 +158,36 @@ impl Metrics {
                 self.telegram_send_errors[index].load(Ordering::Relaxed)
             ));
         }
+
+        out.push_str("# HELP hcl_model_catalog_served_total Model catalog answers served.\n");
+        out.push_str("# TYPE hcl_model_catalog_served_total counter\n");
+        out.push_str(&format!(
+            "hcl_model_catalog_served_total {}\n",
+            self.catalog_served.load(Ordering::Relaxed)
+        ));
+
+        out.push_str("# HELP hcl_model_not_in_catalog_total Requests rejected because `model` is not in the catalog.\n");
+        out.push_str("# TYPE hcl_model_not_in_catalog_total counter\n");
+        out.push_str(&format!(
+            "hcl_model_not_in_catalog_total {}\n",
+            self.model_not_in_catalog.load(Ordering::Relaxed)
+        ));
+
+        out.push_str("# HELP hcl_model_rewritten_total Requests whose `model` was mapped to `upstream_model`.\n");
+        out.push_str("# TYPE hcl_model_rewritten_total counter\n");
+        out.push_str(&format!(
+            "hcl_model_rewritten_total {}\n",
+            self.model_rewritten.load(Ordering::Relaxed)
+        ));
+
+        out.push_str("# HELP hcl_catalog_validation_skipped_total Requests forwarded without `model` inspection.\n");
+        out.push_str("# TYPE hcl_catalog_validation_skipped_total counter\n");
+        for (index, reason) in INSPECT_SKIPS.iter().enumerate() {
+            out.push_str(&format!(
+                "hcl_catalog_validation_skipped_total{{reason=\"{reason}\"}} {}\n",
+                self.inspect_skipped[index].load(Ordering::Relaxed)
+            ));
+        }
         out
     }
 }
@@ -136,11 +202,20 @@ mod tests {
         metrics.session_created();
         metrics.session_terminal("denied");
         metrics.telegram_send_error("unavailable");
+        metrics.catalog_served();
+        metrics.model_not_in_catalog();
+        metrics.model_rewritten();
+        metrics.inspect_skipped("oversized");
         metrics.approval_latency(Duration::from_millis(750));
         let text = metrics.render();
         assert!(text.contains("hcl_sessions_created_total 1"));
         assert!(text.contains("hcl_sessions_terminal_total{state=\"denied\"} 1"));
         assert!(text.contains("hcl_telegram_send_errors_total{kind=\"unavailable\"} 1"));
+        assert!(text.contains("hcl_model_catalog_served_total 1"));
+        assert!(text.contains("hcl_model_not_in_catalog_total 1"));
+        assert!(text.contains("hcl_model_rewritten_total 1"));
+        assert!(text.contains("hcl_catalog_validation_skipped_total{reason=\"oversized\"} 1"));
+        assert!(text.contains("hcl_catalog_validation_skipped_total{reason=\"not_json\"} 0"));
         assert!(text.contains("hcl_session_approval_latency_seconds_bucket{le=\"1\"} 1"));
         assert!(text.contains("hcl_session_approval_latency_seconds_count 1"));
     }

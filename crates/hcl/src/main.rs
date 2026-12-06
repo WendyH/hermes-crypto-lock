@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod client;
+mod hermes_config;
 mod server;
 mod util;
 
@@ -37,6 +38,8 @@ enum Command {
     Status(client::ClientArgs),
     /// Print only the access token (Hermes key_cmd).
     Token(client::TokenArgs),
+    /// Project the server's model catalog into Hermes' config.yaml.
+    WriteHermesConfig(client::WriteHermesConfigArgs),
     /// Print direct secrets once.
     Secrets,
     /// Ask for a new approval now.
@@ -72,6 +75,7 @@ fn run(cli: Cli) -> util::Result<i32> {
         Command::Login(args) => client::login(cli.config, args),
         Command::Status(args) => client::status(cli.config, args),
         Command::Token(args) => client::token(cli.config, args),
+        Command::WriteHermesConfig(args) => client::write_hermes_config(cli.config, args),
         Command::Secrets => client::secrets(cli.config),
         Command::Renew => client::renew(cli.config),
         Command::Activity => client::activity(cli.config),
