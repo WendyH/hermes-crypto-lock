@@ -43,6 +43,16 @@ $env:HCL_CA_FILE    = 'C:\ProgramData\hermes\tls\server-root-ca.pem'
 .\install-client.ps1 -NoPrompt -RegisterBroker
 ```
 
+To remove the client later, run the uninstaller from an elevated PowerShell
+the same one-command way:
+
+```powershell
+powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/uninstall-client.ps1 -OutFile $env:TEMP\hcl-uninstall.ps1; & $env:TEMP\hcl-uninstall.ps1"
+```
+
+It removes the program, the scheduled task, `vault.yaml`, and the generated
+Hermes providers, but never foreign providers or your model choice.
+
 ## Linux
 
 ```bash
@@ -51,17 +61,19 @@ sudo bash install-client.sh --broker --user "$USER"
 ```
 
 `--user` must be the account that runs the agent: the broker socket is `0600`
-and only that account can open it.
+and only that account can open it. To remove:
+`sudo bash install-client.sh --uninstall` (add `--purge` to also drop
+`vault.yaml` and the CA).
 
 The Linux installer does **not** install the Hermes plugin. The release archive
 contains it; download and unpack the archive, then copy the `hcl/` directory:
 
 ```bash
-gh release download v1.2.2 -R WendyH/hermes-crypto-lock \
-  -p 'hermes-crypto-lock-1.2.2-x86_64-unknown-linux-gnu.tar.gz'
-tar -xzf hermes-crypto-lock-1.2.2-x86_64-unknown-linux-gnu.tar.gz
+gh release download v1.2.3 -R WendyH/hermes-crypto-lock \
+  -p 'hermes-crypto-lock-1.2.3-x86_64-unknown-linux-gnu.tar.gz'
+tar -xzf hermes-crypto-lock-1.2.3-x86_64-unknown-linux-gnu.tar.gz
 mkdir -p "${HERMES_HOME:-$HOME/.hermes}/plugins"
-cp -r hermes-crypto-lock-1.2.2/integrations/hermes/hcl \
+cp -r hermes-crypto-lock-1.2.3/integrations/hermes/hcl \
   "${HERMES_HOME:-$HOME/.hermes}/plugins/hcl"
 ```
 

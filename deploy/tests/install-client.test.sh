@@ -56,4 +56,27 @@ ok 'idempotent config'
 if grep -q "$FAKE_TOKEN" "$tmp/install.log"; then fail 'token leaked to log'; fi
 ok 'no token in installer output'
 
+# --- uninstall ---------------------------------------------------------------
+# No systemd unit on CI hosts and no root here, so the unit branch must be a
+# silent skip while binary removal and config handling still run.
+bash "$root/deploy/install-client.sh" \
+  --uninstall --dest "$tmp/bin" --config-dir "$tmp/config" --runtime-dir hcl-test \
+  > "$tmp/uninstall.log" 2>&1 || { cat "$tmp/uninstall.log" >&2; fail 'uninstall'; }
+[ ! -e "$tmp/bin/vault-client" ] || fail 'binary survived uninstall'
+[ -f "$tmp/config/vault.yaml" ] || fail 'uninstall removed config without --purge'
+grep -q 'kept' "$tmp/uninstall.log" || fail 'uninstall did not report kept config'
+ok 'uninstall keeps config, removes binary'
+
+bash "$root/deploy/install-client.sh" \
+  --uninstall --dest "$tmp/bin" --config-dir "$tmp/config" --runtime-dir hcl-test \
+  > "$tmp/uninstall2.log" 2>&1 || { cat "$tmp/uninstall2.log" >&2; fail 'idempotent uninstall'; }
+grep -q 'skip: no' "$tmp/uninstall2.log" || fail 'second uninstall not idempotent'
+ok 'idempotent uninstall'
+
+bash "$root/deploy/install-client.sh" \
+  --uninstall --purge --dest "$tmp/bin" --config-dir "$tmp/config" --runtime-dir hcl-test \
+  > "$tmp/uninstall3.log" 2>&1 || { cat "$tmp/uninstall3.log" >&2; fail 'uninstall --purge'; }
+[ ! -e "$tmp/config" ] || fail '--purge left the config directory'
+ok 'uninstall --purge removes config'
+
 printf '%s\n' 'install-client.sh tests: ok'

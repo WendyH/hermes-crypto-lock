@@ -35,7 +35,7 @@ Linux; бинарник Windows статический — OpenSSL и Visual C++
 Репозиторий публичный, токен не нужен. Скачайте установщик через `gh`:
 
 ```bash
-gh release download v1.2.2 -R WendyH/hermes-crypto-lock \
+gh release download v1.2.3 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p install-client.sh -p install-client.ps1 \
   -p install-helpers.ps1 -p SHA256SUMS
 ```
@@ -49,11 +49,11 @@ gh release download v1.2.2 -R WendyH/hermes-crypto-lock \
 ### Быстрая установка
 
 ```bash
-gh release download v1.2.2 -R WendyH/hermes-crypto-lock \
+gh release download v1.2.3 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 
-sudo bash install-server.sh --version 1.2.2
+sudo bash install-server.sh --version 1.2.3
 ```
 
 Скрипт идемпотентен:
@@ -75,7 +75,7 @@ sudo bash install-server.sh --version 1.2.2
 
 ```bash
 cargo build --release -p vault-server -p vault-client
-sudo bash deploy/install-server.sh --binary-dir target/release --version 1.2.2
+sudo bash deploy/install-server.sh --binary-dir target/release --version 1.2.3
 ```
 
 ### Настройка
@@ -268,8 +268,8 @@ curl -s https://vault.example.com:8443/api/v1/health
 ### Обновление
 
 ```bash
-gh release download v1.2.2 -R WendyH/hermes-crypto-lock -p install-server.sh
-sudo bash install-server.sh --version 1.2.2
+gh release download v1.2.3 -R WendyH/hermes-crypto-lock -p install-server.sh
+sudo bash install-server.sh --version 1.2.3
 sudo systemctl restart hcl-server
 ```
 
@@ -292,8 +292,8 @@ sudo userdel hermes-crypto-lock 2>/dev/null || true
 ## Клиент Linux
 
 ```bash
-gh release download v1.2.2 -R WendyH/hermes-crypto-lock -p install-client.sh
-sudo bash install-client.sh --version 1.2.2
+gh release download v1.2.3 -R WendyH/hermes-crypto-lock -p install-client.sh
+sudo bash install-client.sh --version 1.2.3
 ```
 
 При первом запуске установщик сам спросит `server_url`, `client_id`, токен
@@ -327,7 +327,7 @@ Broker должен работать под **той же учётной зап�
 Unix-сокет создаётся с правами `0600`.
 
 ```bash
-sudo bash install-client.sh --version 1.2.2 --broker --user hermes
+sudo bash install-client.sh --version 1.2.3 --broker --user hermes
 sudo systemctl start hcl-broker
 journalctl -u hcl-broker -f
 ```
@@ -398,7 +398,7 @@ powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.gi
 Офлайн-установка:
 
 ```powershell
-.\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.2.2-x86_64-pc-windows-msvc.zip
+.\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.2.3-x86_64-pc-windows-msvc.zip
 ```
 
 Для установки в пользовательский каталог без прав администратора:
@@ -416,6 +416,42 @@ powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.gi
 
 Для пользовательской установки (`-Dest`/`-ConfigDir` в `%LOCALAPPDATA%`)
 подставьте эти пути вместо `Program Files` и `ProgramData`.
+
+## Удаление клиента (деинсталлятор)
+
+Windows — одна команда в PowerShell **от администратора**:
+
+```powershell
+powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/uninstall-client.ps1 -OutFile $env:TEMP\hcl-uninstall.ps1; & $env:TEMP\hcl-uninstall.ps1"
+```
+
+Снимается всё, что поставил установщик: задача `HCL-LeaseBroker` (и процессы
+`vault-client.exe` из каталога установки), `C:\Program Files\HermesCryptoLock`
+с записью в машинном `PATH`, `C:\ProgramData\hermes\vault.yaml` и CA из
+`tls\`, а со стороны Hermes — каталог `plugins\hcl`, запись `hcl` в
+`plugins.enabled`, блок `secrets.hcl` и все провайдеры, созданные генератором
+(узнаются по маркеру `x-hcl-catalog`). Чужие провайдеры, `model` и `agent`
+не трогаются; висящая ссылка `model.provider` на удалённый провайдер
+снимается; `config.yaml` перед правкой копируется рядом
+(`config.yaml.bak-hcl-<timestamp>`). Флаги: `-KeepData` (оставить
+`vault.yaml` и CA — например для переустановки), `-SkipHermes`, `-NoPrompt`,
+`-NoBackup`, `-Dest`/`-ConfigDir`/`-HermesHome` для нестандартных путей.
+
+Linux:
+
+```bash
+sudo bash install-client.sh --uninstall          # остановить hcl-broker.service, снять бинарь
+sudo bash install-client.sh --uninstall --purge  # то же + удалить /etc/hermes-crypto-lock
+```
+
+`vault.yaml` и CA по умолчанию остаются (`--purge` удаляет каталог целиком).
+Сторону Hermes на Linux правьте руками: каталог `plugins/hcl`, `secrets.hcl`,
+запись `hcl` в `plugins.enabled` и блоки провайдеров с маркером
+`x-hcl-catalog: model-catalog`.
+
+Срок лиза на сервере деинсталляция не отменяет: чтобы закрыть доступ совсем,
+выключите профиль в `server.yaml` (`enabled: false`) и перезапустите
+`hcl-server` — отзыв токена как отдельной команды CLI пока нет.
 
 ## Подключение Hermes Agent
 

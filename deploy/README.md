@@ -12,6 +12,7 @@ This folder is a self-contained build. Full documentation:
 | `deploy/install-server.sh` | Linux server installer (systemd) |
 | `deploy/install-client.sh` | Linux client installer |
 | `deploy/install-client.ps1` | Windows client installer (self-contained since 1.2.2) |
+| `deploy/uninstall-client.ps1` | Windows client uninstaller (since 1.2.3) |
 | `deploy/systemd/` | systemd units; `.in` files are filled by the installer |
 | `deploy/windows/` | scheduled-task registration for the broker |
 | `deploy/server.example.yaml` | server config reference (schema `version: 1`) |

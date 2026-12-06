@@ -13,7 +13,7 @@ The server is a Linux systemd service. The client runs on Linux and Windows.
 
 ## Versions
 
-- Workspace version: `1.2.2`.
+- Workspace version: `1.2.3`.
 - Wire schema: `schema_version: 1`.
 - API (OpenAPI): `1.2.0` — `GET /api/v1/models` (1.1.0) and the
   `model_not_in_catalog` error code (1.2.0) were added additively; every 1.0.0

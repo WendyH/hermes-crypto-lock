@@ -102,14 +102,14 @@ You need:
 
 ```bash
 # get the installers
-gh release download v1.2.2 -R WendyH/hermes-crypto-lock \
+gh release download v1.2.3 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p install-client.sh -p install-client.ps1
 
 # server (Linux, root)
-sudo bash install-server.sh --version 1.2.2
+sudo bash install-server.sh --version 1.2.3
 
 # client (Linux)
-sudo bash install-client.sh --version 1.2.2 --broker --user "$USER"
+sudo bash install-client.sh --version 1.2.3 --broker --user "$USER"
 ```
 
 Windows (an elevated PowerShell, one command — no pre-download):

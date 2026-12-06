@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Hermes Crypto Lock — install the vault server on a Linux host.
 #
-#   sudo ./install-server.sh --version 1.2.2
+#   sudo ./install-server.sh --version 1.2.3
 #   sudo ./install-server.sh --binary-dir ./target/release --no-service
 #
 # The script is idempotent: it never overwrites server.yaml, server.env or an
@@ -9,7 +9,7 @@
 set -euo pipefail
 
 REPO="${HCL_REPO:-WendyH/hermes-crypto-lock}"
-VERSION="${HCL_VERSION:-1.2.2}"
+VERSION="${HCL_VERSION:-1.2.3}"
 PREFIX="/opt/hermes-crypto-lock"
 CONFIG_DIR="/etc/hermes-crypto-lock"
 STATE_DIR="/var/lib/hermes-crypto-lock"
@@ -23,7 +23,7 @@ usage() {
   cat <<'EOF'
 Usage: install-server.sh [options]
 
-  -v, --version VER     release to install (default: 1.2.2, env HCL_VERSION)
+  -v, --version VER     release to install (default: 1.2.3, env HCL_VERSION)
       --prefix DIR      install prefix (default: /opt/hermes-crypto-lock)
       --config-dir DIR  configuration directory (default: /etc/hermes-crypto-lock)
       --state-dir DIR   vault/state directory (default: /var/lib/hermes-crypto-lock)

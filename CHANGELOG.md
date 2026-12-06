@@ -3,6 +3,23 @@
 Все заметные изменения проекта. Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [SemVer](https://semver.org/lang/ru/).
 
+## [1.2.3] — 2026-12-06
+
+### Добавлено
+
+- **Деинсталлятор клиента.** `deploy/uninstall-client.ps1` (Windows, одна
+  команда-бутстрап от администратора): снимает задачу `HCL-LeaseBroker` и
+  процессы `vault-client.exe`, каталог программы с записью в машинном `PATH`,
+  `vault.yaml` с CA (флаг `-KeepData` — оставить), каталог `plugins\hcl`,
+  запись `hcl` в `plugins.enabled`, блок `secrets.hcl` и все провайдеры-
+  генераторы (маркер `x-hcl-catalog`); чужие провайдеры, `model` и `agent`
+  сохраняются, висящая `model.provider` снимается, `config.yaml`
+  бэкапится. Флаги `-SkipHermes`, `-NoPrompt`, `-NoBackup`. Идемпотентен.
+  Linux-сторона: `install-client.sh --uninstall [--purge]` (остановка и снятие
+  `hcl-broker.service`, удаление бинаря; `--purge` — ещё конфиг-каталог).
+- Деинсталлятор включён в релизные ассеты (`*.tar.gz`/`*.zip`, `SHA256SUMS`)
+  и в офлайн-тест CI на Windows-раннере.
+
 ## [1.2.2] — 2026-12-06
 
 ### Изменено

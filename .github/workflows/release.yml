@@ -40,7 +40,7 @@ jobs:
           mkdir -p "$root/bin" "$root/deploy/systemd" "$root/deploy/windows" "$root/integrations/hermes"
           cp target/release/hcl-server target/release/vault-client "$root/bin/"
           cp deploy/install-server.sh deploy/install-client.sh deploy/install-client.ps1 \
-             deploy/install-helpers.ps1 deploy/server.example.yaml deploy/vault.example.yaml deploy/README.md "$root/deploy/"
+             deploy/uninstall-client.ps1 deploy/install-helpers.ps1 deploy/server.example.yaml deploy/vault.example.yaml deploy/README.md "$root/deploy/"
           cp deploy/systemd/*.in "$root/deploy/systemd/"
           cp deploy/windows/install-broker-service.ps1 "$root/deploy/windows/"
           cp README.md "$root/"
@@ -84,7 +84,7 @@ jobs:
           $root = "dist\hermes-crypto-lock-$version"
           New-Item -ItemType Directory -Force -Path "$root\bin","$root\deploy\windows","$root\integrations\hermes" | Out-Null
           Copy-Item target\release\vault-client.exe "$root\bin\"
-          Copy-Item deploy\install-client.ps1,deploy\install-helpers.ps1,deploy\vault.example.yaml,deploy\README.md "$root\deploy\"
+          Copy-Item deploy\install-client.ps1,deploy\uninstall-client.ps1,deploy\install-helpers.ps1,deploy\vault.example.yaml,deploy\README.md "$root\deploy\"
           Copy-Item deploy\windows\install-broker-service.ps1 "$root\deploy\windows\"
           Copy-Item README.md "$root\"
           Copy-Item integrations\hermes\secrets_hcl.py,integrations\hermes\README.md "$root\integrations\hermes\"
@@ -122,13 +122,13 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          cp deploy/install-server.sh deploy/install-client.sh deploy/install-client.ps1 deploy/install-helpers.ps1 dist/
+          cp deploy/install-server.sh deploy/install-client.sh deploy/install-client.ps1 deploy/uninstall-client.ps1 deploy/install-helpers.ps1 dist/
           # Server root CAs and their SPKI pins published for the client
           # installer's auto-fetch (deploy/certs/*).
           if compgen -G "deploy/certs/*" > /dev/null; then cp deploy/certs/* dist/; fi
           cd dist
           files=(hermes-crypto-lock-*.tar.gz hermes-crypto-lock-*.zip \
-            install-server.sh install-client.sh install-client.ps1 install-helpers.ps1)
+            install-server.sh install-client.sh install-client.ps1 uninstall-client.ps1 install-helpers.ps1)
           shopt -s nullglob
           files+=(*.pem *.pin)
           sha256sum "${files[@]}" > SHA256SUMS

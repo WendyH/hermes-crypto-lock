@@ -2,19 +2,23 @@
 # Hermes Crypto Lock — install the client (and optionally the lease broker)
 # on a Linux host that runs Hermes Agent.
 #
-#   sudo ./install-client.sh --version 1.2.2
-#   sudo ./install-client.sh --version 1.2.2 --broker --user hermes
+#   sudo ./install-client.sh --version 1.2.3
+#   sudo ./install-client.sh --version 1.2.3 --broker --user hermes
 #   ./install-client.sh --binary-dir ./target/release --dest ~/.local/bin --no-service
+#   sudo ./install-client.sh --uninstall           # stop the broker, remove the binary
+#   sudo ./install-client.sh --uninstall --purge   # ...and drop vault.yaml + CA
 set -euo pipefail
 
 REPO="${HCL_REPO:-WendyH/hermes-crypto-lock}"
-VERSION="${HCL_VERSION:-1.2.2}"
+VERSION="${HCL_VERSION:-1.2.3}"
 DEST="/usr/local/bin"
 CONFIG_DIR="/etc/hermes-crypto-lock"
 SERVICE_USER="${SUDO_USER:-hermes}"
 RUNTIME_DIR="hermes-crypto-lock"
 BINARY=""
 BROKER=0
+MODE=install
+PURGE=0
 ASSUME_YES=0
 NO_PROMPT=0
 SERVER_URL="${HCL_SERVER_URL:-}"
@@ -28,7 +32,7 @@ usage() {
   cat <<'EOF'
 Usage: install-client.sh [options]
 
-  -v, --version VER     release to install (default: 1.2.2, env HCL_VERSION)
+  -v, --version VER     release to install (default: 1.2.3, env HCL_VERSION)
       --dest DIR        binary directory (default: /usr/local/bin)
       --config-dir DIR  config directory (default: /etc/hermes-crypto-lock)
       --binary PATH     use a local vault-client binary
@@ -41,6 +45,9 @@ Usage: install-client.sh [options]
       --pin PIN         SPKI SHA-256 pin of the server certificate
       --ca-file PATH    private CA certificate (sets verify_platform_roots: false)
       --socket PATH     broker socket (default: /run/<runtime-dir>/broker.sock)
+      --uninstall       remove the client: stop/disable hcl-broker.service, delete
+                        the vault-client binary; kept by default: vault.yaml, CA
+      --purge           with --uninstall: also remove the whole config directory
       --no-prompt       never ask questions; leave any missing values as-is
   -y, --yes             do not ask for installation confirmation
   -h, --help            show this help
@@ -82,12 +89,51 @@ while [ $# -gt 0 ]; do
     --pin) PIN="${2:?--pin needs a value}"; shift 2 ;;
     --ca-file) CA_FILE="${2:?--ca-file needs a value}"; shift 2 ;;
     --socket) SOCKET="${2:?--socket needs a value}"; shift 2 ;;
+    --uninstall) MODE=uninstall; shift ;;
+    --purge) PURGE=1; shift ;;
     --no-prompt) NO_PROMPT=1; shift ;;
     -y|--yes) ASSUME_YES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1 (try --help)" ;;
   esac
 done
+
+if [ "$MODE" = uninstall ]; then
+  unit_path=/etc/systemd/system/hcl-broker.service
+  root=0
+  if [ "$(id -u)" -eq 0 ]; then root=1; fi
+  if [ -f "$unit_path" ]; then
+    [ "$root" -eq 1 ] || die "--uninstall needs sudo to remove $unit_path"
+    systemctl stop hcl-broker.service 2>/dev/null || true
+    systemctl disable hcl-broker.service 2>/dev/null || true
+    rm -f "$unit_path"
+    systemctl daemon-reload
+    systemctl reset-failed 2>/dev/null || true
+    log "stopped and removed hcl-broker.service"
+  fi
+  if [ -e "$DEST/vault-client" ]; then
+    rm -f "$DEST/vault-client" 2>/dev/null ||
+      die "cannot remove $DEST/vault-client (run with sudo?)"
+    log "removed $DEST/vault-client"
+  else
+    log "skip: no $DEST/vault-client"
+  fi
+  if [ "$root" -eq 1 ] && [ -d "/run/$RUNTIME_DIR" ]; then
+    rm -rf "/run/$RUNTIME_DIR"
+    log "removed /run/$RUNTIME_DIR (broker socket)"
+  fi
+  if [ "$PURGE" -eq 1 ]; then
+    if [ -d "$CONFIG_DIR" ]; then
+      rm -rf "$CONFIG_DIR" 2>/dev/null ||
+        die "cannot remove $CONFIG_DIR (run with sudo?)"
+      log "removed $CONFIG_DIR (vault.yaml, downloaded CA)"
+    fi
+  else
+    log "kept $CONFIG_DIR (pass --purge to remove vault.yaml and the CA)"
+  fi
+  log "uninstalled; restart Hermes if its config referenced the broker"
+  exit 0
+fi
 
 case "$(uname -s)" in
   Linux) ;;

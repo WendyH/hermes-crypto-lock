@@ -93,6 +93,11 @@ jobs:
         shell: pwsh
         run: ./deploy/tests/install-client-params.tests.ps1
 
+      - name: Windows uninstaller (offline)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./deploy/tests/uninstall-client.tests.ps1
+
       - name: Linux installer (unattended mode)
         if: runner.os == 'Linux'
         shell: bash
