@@ -1,7 +1,7 @@
 name: hcl
 label: Hermes Crypto Lock
 kind: standalone
-version: 1.2.0
+version: 1.2.4
 description: >
   Bulk secret source plus a chat-activity hook: reads direct secrets once from
   the local vault-client lease broker and tells it when a new chat message
