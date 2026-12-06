@@ -345,8 +345,17 @@ vault-client --secrets --config /etc/hermes-crypto-lock/vault.yaml
 
 ```powershell
 gh release download v1.2.1 -R WendyH/hermes-crypto-lock -p install-client.ps1 -p install-helpers.ps1
+Unblock-File .\install-client.ps1
+Unblock-File .\install-helpers.ps1
+Set-ExecutionPolicy -Scope Process Bypass
 .\install-client.ps1 -Version 1.2.1
 ```
+
+> Скачанные из браузера `.ps1` несут маркер Zone.Identifier («из интернета»), и при
+> политике `AllSigned`/`Restricted` запуск падает с `UnauthorizedAccess` («файл не имеет
+> цифровой подписи»). `Unblock-File` + `Set-ExecutionPolicy -Scope Process Bypass` снимают
+> это только в текущем окне, без системных изменений. Альтернатива одним прогоном:
+> `powershell -ExecutionPolicy Bypass -File .\install-client.ps1 -Version 1.2.1 ...`.
 
 Если `gh` нет — скачайте `install-client.ps1` и `install-helpers.ps1` из
 Releases в браузере и положите в одну папку.
