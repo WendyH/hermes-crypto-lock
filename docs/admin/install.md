@@ -35,7 +35,7 @@ Linux; бинарник Windows статический — OpenSSL и Visual C++
 Репозиторий публичный, токен не нужен. Скачайте установщик через `gh`:
 
 ```bash
-gh release download v1.2.1 -R WendyH/hermes-crypto-lock \
+gh release download v1.2.2 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p install-client.sh -p install-client.ps1 \
   -p install-helpers.ps1 -p SHA256SUMS
 ```
@@ -49,11 +49,11 @@ gh release download v1.2.1 -R WendyH/hermes-crypto-lock \
 ### Быстрая установка
 
 ```bash
-gh release download v1.2.1 -R WendyH/hermes-crypto-lock \
+gh release download v1.2.2 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 
-sudo bash install-server.sh --version 1.2.1
+sudo bash install-server.sh --version 1.2.2
 ```
 
 Скрипт идемпотентен:
@@ -75,7 +75,7 @@ sudo bash install-server.sh --version 1.2.1
 
 ```bash
 cargo build --release -p vault-server -p vault-client
-sudo bash deploy/install-server.sh --binary-dir target/release --version 1.2.1
+sudo bash deploy/install-server.sh --binary-dir target/release --version 1.2.2
 ```
 
 ### Настройка
@@ -268,8 +268,8 @@ curl -s https://vault.example.com:8443/api/v1/health
 ### Обновление
 
 ```bash
-gh release download v1.2.1 -R WendyH/hermes-crypto-lock -p install-server.sh
-sudo bash install-server.sh --version 1.2.1
+gh release download v1.2.2 -R WendyH/hermes-crypto-lock -p install-server.sh
+sudo bash install-server.sh --version 1.2.2
 sudo systemctl restart hcl-server
 ```
 
@@ -292,8 +292,8 @@ sudo userdel hermes-crypto-lock 2>/dev/null || true
 ## Клиент Linux
 
 ```bash
-gh release download v1.2.1 -R WendyH/hermes-crypto-lock -p install-client.sh
-sudo bash install-client.sh --version 1.2.1
+gh release download v1.2.2 -R WendyH/hermes-crypto-lock -p install-client.sh
+sudo bash install-client.sh --version 1.2.2
 ```
 
 При первом запуске установщик сам спросит `server_url`, `client_id`, токен
@@ -327,7 +327,7 @@ Broker должен работать под **той же учётной зап�
 Unix-сокет создаётся с правами `0600`.
 
 ```bash
-sudo bash install-client.sh --version 1.2.1 --broker --user hermes
+sudo bash install-client.sh --version 1.2.2 --broker --user hermes
 sudo systemctl start hcl-broker
 journalctl -u hcl-broker -f
 ```
@@ -341,30 +341,32 @@ vault-client --secrets --config /etc/hermes-crypto-lock/vault.yaml
 
 ## Клиент Windows
 
-Запустите PowerShell **от администратора**:
+Одна команда в PowerShell **от администратора** — установщик скачается с
+GitHub и сразу запустится, файлы заранее качать не нужно:
 
 ```powershell
-gh release download v1.2.1 -R WendyH/hermes-crypto-lock -p install-client.ps1 -p install-helpers.ps1
-Unblock-File .\install-client.ps1
-Unblock-File .\install-helpers.ps1
-Set-ExecutionPolicy -Scope Process Bypass
-.\install-client.ps1 -Version 1.2.1
+powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install-client.ps1 -OutFile $env:TEMP\hcl-install.ps1; & $env:TEMP\hcl-install.ps1"
 ```
 
-> Скачанные из браузера `.ps1` несут маркер Zone.Identifier («из интернета»), и при
-> политике `AllSigned`/`Restricted` запуск падает с `UnauthorizedAccess` («файл не имеет
-> цифровой подписи»). `Unblock-File` + `Set-ExecutionPolicy -Scope Process Bypass` снимают
-> это только в текущем окне, без системных изменений. Альтернатива одним прогоном:
-> `powershell -ExecutionPolicy Bypass -File .\install-client.ps1 -Version 1.2.1 ...`.
+Мастер спросит адрес сервера, `client_id` и токен (ввод скрыт), затем сам
+скачает корневой CA и SPKI-pin, опубликованные рядом с релизом (ассеты
+`*-root-ca.pem` и `*-root-ca.pem.pin`), покажет SHA-256 и subject
+сертификата для сверки и заполнит `vault.yaml`. В конце установщик
+зарегистрирует и запустит задачу `HCL-LeaseBroker`, дождётся нажатия
+**Одобрить** в чате Telegram-бота и пропишет провайдеров моделей в
+`config.yaml` Hermes (отключается `-SkipFirstRun`).
 
-Если `gh` нет — скачайте `install-client.ps1` и `install-helpers.ps1` из
-Releases в браузере и положите в одну папку.
+Если CA/pin не опубликованы с релизом, передайте `-CaFile` и `-Pin` явно.
+Можно скачать `install-client.ps1` из Releases и запустить файл: скачанные
+из браузера `.ps1` несут маркер Zone.Identifier, и при политике
+`AllSigned`/`Restricted` запуск падает с `UnauthorizedAccess` — снимается в
+текущем окне: `Unblock-File .\install-client.ps1` +
+`Set-ExecutionPolicy -Scope Process Bypass` (установщик с 1.2.2 самодостаточен,
+`install-helpers.ps1` больше не обязателен).
 
-При первом запуске установщик сам спросит адрес сервера, `client_id`, токен
-(ввод скрыт) и pin, заполнит `vault.yaml`, синхронизирует сокет плагина Hermes
-и предложит зарегистрировать broker. Для необслуживаемой установки передайте
-`-ServerUrl`, `-ClientId`, `-AuthToken` (лучше через `$env:HCL_AUTH_TOKEN`),
-`-Pin` и `-NoPrompt`. Краткий путь — [quickstart](../user/quickstart.md).
+Для необслуживаемой установки передайте `-ServerUrl`, `-ClientId`,
+`-AuthToken` (лучше через `$env:HCL_AUTH_TOKEN`), `-Pin`, `-CaFile` и
+`-NoPrompt`. Краткий путь — [quickstart](../user/quickstart.md).
 
 Скрипт:
 
@@ -381,7 +383,13 @@ Releases в браузере и положите в одну папку.
   `-HermesHome`;
 - с `-RegisterBroker` регистрирует задачу планировщика `HCL-LeaseBroker` на
   старт системы под текущей учёткой (`S4U`, без сохранения пароля, с откатом на
-  `Interactive`).
+  `Interactive`);
+- если релиз публикует ассеты `*-root-ca.pem` (и опционально
+  `*-root-ca.pem.pin`), скачивает корневой CA и SPKI-pin, показывает SHA-256 и
+  subject для сверки и подтверждает вопросами;
+- после установки (если не `-SkipFirstRun`) запускает брокер, ждёт лизу через
+  `--catalog` (5 секунд между попытками, до 5 минут) и при успехе выполняет
+  `--write-hermes-config`.
 
 Для необслуживаемой установки можно сразу передать `-ServerUrl`, `-ClientId`,
 `-AuthToken`, `-Pin` и `-BrokerSocket` — сгенерированный `vault.yaml` будет
@@ -390,7 +398,7 @@ Releases в браузере и положите в одну папку.
 Офлайн-установка:
 
 ```powershell
-.\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.2.1-x86_64-pc-windows-msvc.zip
+.\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.2.2-x86_64-pc-windows-msvc.zip
 ```
 
 Для установки в пользовательский каталог без прав администратора:

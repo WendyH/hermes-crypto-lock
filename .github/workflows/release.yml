@@ -123,9 +123,15 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           cp deploy/install-server.sh deploy/install-client.sh deploy/install-client.ps1 deploy/install-helpers.ps1 dist/
+          # Server root CAs and their SPKI pins published for the client
+          # installer's auto-fetch (deploy/certs/*).
+          if compgen -G "deploy/certs/*" > /dev/null; then cp deploy/certs/* dist/; fi
           cd dist
-          sha256sum hermes-crypto-lock-*.tar.gz hermes-crypto-lock-*.zip \
-            install-server.sh install-client.sh install-client.ps1 install-helpers.ps1 > SHA256SUMS
+          files=(hermes-crypto-lock-*.tar.gz hermes-crypto-lock-*.zip \
+            install-server.sh install-client.sh install-client.ps1 install-helpers.ps1)
+          shopt -s nullglob
+          files+=(*.pem *.pin)
+          sha256sum "${files[@]}" > SHA256SUMS
           cat SHA256SUMS
 
       # Re-running a release (a re-pushed tag, a retried job) must converge on the

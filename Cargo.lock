@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "approval"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "async-trait",
  "hcl-core",
@@ -983,7 +983,7 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
 name = "hcl-config"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "chrono",
  "hcl-core",
@@ -999,7 +999,7 @@ dependencies = [
 
 [[package]]
 name = "hcl-core"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2540,7 +2540,7 @@ checksum = "d07775b3c007d74ee4ffbb323b8bcefa5d32fd48b1a51a73e0f5b2e6b7d02863"
 
 [[package]]
 name = "telegram-gateway"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "approval",
  "arc-swap",
@@ -3044,7 +3044,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vault-client"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "aes-gcm",
  "approval",
@@ -3087,7 +3087,7 @@ dependencies = [
 
 [[package]]
 name = "vault-server"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "approval",
  "arc-swap",

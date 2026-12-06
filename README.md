@@ -102,18 +102,21 @@ You need:
 
 ```bash
 # get the installers
-gh release download v1.2.0 -R WendyH/hermes-crypto-lock \
-  -p install-server.sh -p install-client.sh -p install-client.ps1 -p install-helpers.ps1
+gh release download v1.2.2 -R WendyH/hermes-crypto-lock \
+  -p install-server.sh -p install-client.sh -p install-client.ps1
 
 # server (Linux, root)
-sudo bash install-server.sh --version 1.2.0
+sudo bash install-server.sh --version 1.2.2
 
 # client (Linux)
-sudo bash install-client.sh --version 1.2.0 --broker --user "$USER"
+sudo bash install-client.sh --version 1.2.2 --broker --user "$USER"
 ```
 
-Windows: download `install-client.ps1` and `install-helpers.ps1` into one folder
-and run `.\install-client.ps1 -Version 1.2.0` as Administrator.
+Windows (an elevated PowerShell, one command — no pre-download):
+
+```powershell
+powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install-client.ps1 -OutFile $env:TEMP\hcl-install.ps1; & $env:TEMP\hcl-install.ps1"
+```
 
 The installers download the release, verify its SHA-256 checksum, write the
 config and, on Windows, install the Hermes plugin. They do **not** verify a

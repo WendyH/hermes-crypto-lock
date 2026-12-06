@@ -2,13 +2,13 @@
 # Hermes Crypto Lock — install the client (and optionally the lease broker)
 # on a Linux host that runs Hermes Agent.
 #
-#   sudo ./install-client.sh --version 1.2.1
-#   sudo ./install-client.sh --version 1.2.1 --broker --user hermes
+#   sudo ./install-client.sh --version 1.2.2
+#   sudo ./install-client.sh --version 1.2.2 --broker --user hermes
 #   ./install-client.sh --binary-dir ./target/release --dest ~/.local/bin --no-service
 set -euo pipefail
 
 REPO="${HCL_REPO:-WendyH/hermes-crypto-lock}"
-VERSION="${HCL_VERSION:-1.2.1}"
+VERSION="${HCL_VERSION:-1.2.2}"
 DEST="/usr/local/bin"
 CONFIG_DIR="/etc/hermes-crypto-lock"
 SERVICE_USER="${SUDO_USER:-hermes}"
@@ -28,7 +28,7 @@ usage() {
   cat <<'EOF'
 Usage: install-client.sh [options]
 
-  -v, --version VER     release to install (default: 1.2.1, env HCL_VERSION)
+  -v, --version VER     release to install (default: 1.2.2, env HCL_VERSION)
       --dest DIR        binary directory (default: /usr/local/bin)
       --config-dir DIR  config directory (default: /etc/hermes-crypto-lock)
       --binary PATH     use a local vault-client binary

@@ -8,36 +8,38 @@ server. You need four values from your administrator and about five minutes.
 - **Server URL**, for example `https://vault.example.com:8443`.
 - **Your client ID**, for example `hermes-win-prod-01`.
 - **Auth token**, starting with `hcl_v1_`.
-- **TLS pin**, a 43-character base64url string. If the server uses a private CA,
-  also ask for the CA file.
+- **TLS pin** (43-character base64url) and, on a private-CA server, the root
+  CA. Since 1.2.2 the Windows installer fetches both from the release assets
+  by itself; ask for them only as a fallback.
 
 You do not need the provider API key. That is the point: it stays on the server.
 
 ## Windows
 
-Run PowerShell **as Administrator** (the installer writes to `Program Files` and
-may register a scheduled task):
+Open PowerShell **as Administrator** (the installer writes to `Program Files`
+and may register a scheduled task) and paste one command — no files to
+pre-download:
 
 ```powershell
-gh release download -R WendyH/hermes-crypto-lock -p install-client.ps1 -p install-helpers.ps1
-.\install-client.ps1
+powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install-client.ps1 -OutFile $env:TEMP\hcl-install.ps1; & $env:TEMP\hcl-install.ps1"
 ```
 
-If `gh` is not installed, download `install-client.ps1` and
-`install-helpers.ps1` from the [Releases](https://github.com/WendyH/hermes-crypto-lock/releases)
-page and run the script from the same folder.
+The installer asks for the server URL, your client ID and the auth token
+(hidden input), then fetches the root CA and TLS pin published next to the
+release and shows their fingerprints for confirmation. It verifies the
+release **SHA-256 checksum**, not a cryptographic signature, registers and
+starts the broker, waits for you to press **Approve** in the vault bot's
+Telegram chat and writes the server model catalog into the Hermes config.
 
-The installer asks for the four values, stores the token with hidden input, and
-offers to register the broker. It verifies the release **SHA-256 checksum**, not
-a cryptographic signature.
-
-To install without prompts (for several machines):
+If the release does not publish a CA/pin, pass `-Pin` and `-CaFile`
+explicitly. To install without prompts (for several machines):
 
 ```powershell
 $env:HCL_SERVER_URL = 'https://vault.example.com:8443'
 $env:HCL_CLIENT_ID  = 'hermes-win-prod-01'
 $env:HCL_AUTH_TOKEN = 'hcl_v1_...'
 $env:HCL_PIN        = '...'
+$env:HCL_CA_FILE    = 'C:\ProgramData\hermes\tls\server-root-ca.pem'
 .\install-client.ps1 -NoPrompt -RegisterBroker
 ```
 
@@ -55,11 +57,11 @@ The Linux installer does **not** install the Hermes plugin. The release archive
 contains it; download and unpack the archive, then copy the `hcl/` directory:
 
 ```bash
-gh release download v1.2.1 -R WendyH/hermes-crypto-lock \
-  -p 'hermes-crypto-lock-1.2.1-x86_64-unknown-linux-gnu.tar.gz'
-tar -xzf hermes-crypto-lock-1.2.1-x86_64-unknown-linux-gnu.tar.gz
+gh release download v1.2.2 -R WendyH/hermes-crypto-lock \
+  -p 'hermes-crypto-lock-1.2.2-x86_64-unknown-linux-gnu.tar.gz'
+tar -xzf hermes-crypto-lock-1.2.2-x86_64-unknown-linux-gnu.tar.gz
 mkdir -p "${HERMES_HOME:-$HOME/.hermes}/plugins"
-cp -r hermes-crypto-lock-1.2.1/integrations/hermes/hcl \
+cp -r hermes-crypto-lock-1.2.2/integrations/hermes/hcl \
   "${HERMES_HOME:-$HOME/.hermes}/plugins/hcl"
 ```
 

@@ -99,18 +99,21 @@ HCL этого и не обещает.
 
 ```bash
 # скачать установщики
-gh release download v1.2.0 -R WendyH/hermes-crypto-lock \
-  -p install-server.sh -p install-client.sh -p install-client.ps1 -p install-helpers.ps1
+gh release download v1.2.2 -R WendyH/hermes-crypto-lock \
+  -p install-server.sh -p install-client.sh -p install-client.ps1
 
 # сервер (Linux, root)
-sudo bash install-server.sh --version 1.2.0
+sudo bash install-server.sh --version 1.2.2
 
 # клиент (Linux)
-sudo bash install-client.sh --version 1.2.0 --broker --user "$USER"
+sudo bash install-client.sh --version 1.2.2 --broker --user "$USER"
 ```
 
-Windows: скачайте `install-client.ps1` и `install-helpers.ps1` в одну папку и
-запустите `.\install-client.ps1 -Version 1.2.0` от администратора.
+Windows (PowerShell от администратора, одна команда — ничего заранее качать не нужно):
+
+```powershell
+powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install-client.ps1 -OutFile $env:TEMP\hcl-install.ps1; & $env:TEMP\hcl-install.ps1"
+```
 
 Установщик скачивает релиз, сверяет контрольную сумму SHA-256, записывает
 настройки и на Windows ставит плагин Hermes. Криптографическую подпись он
