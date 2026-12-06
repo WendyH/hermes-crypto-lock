@@ -67,6 +67,12 @@ pub struct TlsSection {
     pub cert: Option<PathBuf>,
     #[serde(default)]
     pub key: Option<PathBuf>,
+    /// Root CA to publish in `hcl join` URIs when the served certificate is
+    /// issued by a private CA (`mode = "files"`). Without it `join` shipped the
+    /// leaf certificate, which is not a trust anchor (`CA:FALSE`) and every
+    /// client failed with `UnknownIssuer` after a successful join.
+    #[serde(default)]
+    pub ca: Option<PathBuf>,
     #[serde(default)]
     pub domain: Option<String>,
     #[serde(default)]
@@ -81,6 +87,7 @@ impl Default for TlsSection {
             pin: None,
             cert: None,
             key: None,
+            ca: None,
             domain: None,
             email: None,
         }

@@ -358,6 +358,7 @@ fn setup(explicit: Option<PathBuf>, args: SetupArgs) -> Result<i32> {
             pin: Some(material.pin.clone()),
             cert: Some(cert_path.clone()),
             key: Some(key_path.clone()),
+            ca: None,
             domain: None,
             email: None,
         },
@@ -635,7 +636,10 @@ fn pending_uri(
         .cert
         .clone()
         .unwrap_or_else(|| file.server.state_dir.join("tls/cert.pem"));
-    let cert_pem = std::fs::read(&cert_path)?;
+    // Trust anchor for the enrollment payload: `tls.ca` for a private CA, the
+    // immediate certificate otherwise (self-signed servers).
+    let ca_path = file.tls.ca.clone().unwrap_or_else(|| cert_path.clone());
+    let cert_pem = std::fs::read(&ca_path)?;
     let pin = file
         .tls
         .pin
@@ -819,7 +823,10 @@ fn join_uri(file: &ServerFile, id: &str, token: &str, expires_seconds: u64) -> R
         .cert
         .clone()
         .unwrap_or_else(|| file.server.state_dir.join("tls/cert.pem"));
-    let cert_pem = std::fs::read(&cert_path)?;
+    // `tls.ca` is the trust anchor for a private CA; the leaf certificate is
+    // only a fallback for a self-signed server where they are the same file.
+    let ca_path = file.tls.ca.clone().unwrap_or_else(|| cert_path.clone());
+    let ca_pem = std::fs::read(&ca_path)?;
     let pin = file
         .tls
         .pin
@@ -831,7 +838,7 @@ fn join_uri(file: &ServerFile, id: &str, token: &str, expires_seconds: u64) -> R
         id: id.to_string(),
         t: token.to_string(),
         p: pin,
-        ca: base64::engine::general_purpose::STANDARD.encode(&cert_pem),
+        ca: base64::engine::general_purpose::STANDARD.encode(&ca_pem),
         e: Utc::now() + Duration::seconds(expires_seconds as i64),
     };
     encode_join(&payload).map_err(msg)

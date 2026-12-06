@@ -209,7 +209,7 @@ fn write_hermes_config_quotes_key_cmd_and_sets_ssl_ca_cert() {
         "both the binary and the config path must be quoted: {key_cmd}"
     );
     assert!(
-        key_cmd.contains("\" --token --route openai --config \""),
+        key_cmd.contains("\" token --provider openai --config \""),
         "the quoted binary must be followed by the quoted config: {key_cmd}"
     );
     // The config path is absolute, so Hermes can run it from any cwd.

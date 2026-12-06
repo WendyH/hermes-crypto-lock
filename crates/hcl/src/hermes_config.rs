@@ -306,7 +306,10 @@ fn provider_key(label: &str, route: &str, multi_route: bool) -> String {
 }
 
 /// `key_cmd` for one route, exactly the shape `specs/hermes-integration.md`
-/// documents: the binary, `--token --route <name>`, and this host's config.
+/// documents: `hcl token --provider <name> --config <client.toml>`.
+/// 2.0 moved `token` from a flag to a subcommand and renamed 1.2's `--route`
+/// to `--provider`; either mismatch made Hermes fail every turn with
+/// "key_cmd exited 2".
 ///
 /// The helper never starts when a path with a space is left unquoted: Hermes
 /// runs `key_cmd` through a shell (`subprocess.run(..., shell=True)`), and the
@@ -315,7 +318,7 @@ fn provider_key(label: &str, route: &str, multi_route: bool) -> String {
 fn key_cmd(binary: &str, route: &str, config: &Path) -> String {
     let binary = shell_word(binary);
     let config = shell_word(&config.display().to_string());
-    format!("{binary} --token --route {route} --config {config}")
+    format!("{binary} token --provider {route} --config {config}")
 }
 
 /// Quotes one shell word unconditionally.
@@ -1180,7 +1183,7 @@ ui:
                 .as_str(),
             Some(
                 format!(
-                    "\"/usr/local/bin/hcl\" --token --route openai --config \"{}\"",
+                    "\"/usr/local/bin/hcl\" token --provider openai --config \"{}\"",
                     dir.path().join("client.toml").display()
                 )
                 .as_str()
@@ -1221,7 +1224,7 @@ ui:
                 .unwrap()
                 .as_str(),
             Some(
-                "\"C:\\Program Files\\HCL\\bin\\hcl.exe\" --token --route openai --config \"C:\\ProgramData\\HCL\\client.toml\""
+                "\"C:\\Program Files\\HCL\\bin\\hcl.exe\" token --provider openai --config \"C:\\ProgramData\\HCL\\client.toml\""
             )
         );
         // A private CA must reach Hermes, or every turn dies in the TLS handshake.
