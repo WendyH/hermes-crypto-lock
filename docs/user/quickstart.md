@@ -55,11 +55,11 @@ The Linux installer does **not** install the Hermes plugin. The release archive
 contains it; download and unpack the archive, then copy the `hcl/` directory:
 
 ```bash
-gh release download v1.2.0 -R WendyH/hermes-crypto-lock \
-  -p 'hermes-crypto-lock-1.2.0-x86_64-unknown-linux-gnu.tar.gz'
-tar -xzf hermes-crypto-lock-1.2.0-x86_64-unknown-linux-gnu.tar.gz
+gh release download v1.2.1 -R WendyH/hermes-crypto-lock \
+  -p 'hermes-crypto-lock-1.2.1-x86_64-unknown-linux-gnu.tar.gz'
+tar -xzf hermes-crypto-lock-1.2.1-x86_64-unknown-linux-gnu.tar.gz
 mkdir -p "${HERMES_HOME:-$HOME/.hermes}/plugins"
-cp -r hermes-crypto-lock-1.2.0/integrations/hermes/hcl \
+cp -r hermes-crypto-lock-1.2.1/integrations/hermes/hcl \
   "${HERMES_HOME:-$HOME/.hermes}/plugins/hcl"
 ```
 
