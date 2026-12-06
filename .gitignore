@@ -8,3 +8,6 @@ dist/
 .DS_Store
 *.pem
 *.key
+# Root CAs published for the Windows installer's auto-fetch are public
+# certificates (no private keys) — keep them tracked.
+!deploy/certs/*.pem
