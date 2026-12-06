@@ -425,6 +425,7 @@ async fn the_generator_projects_the_catalog_through_the_broker() {
         target: target.clone(),
         vault_config: fixture.dir.path().join("vault.yaml"),
         binary: "/usr/local/bin/vault-client".to_string(),
+        ca_file: None,
         pin_thinking: false,
         dry_run: false,
     };

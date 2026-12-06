@@ -60,6 +60,9 @@ pub struct Options {
     pub vault_config: PathBuf,
     /// Absolute path of this binary, as it should appear in `key_cmd`.
     pub binary: String,
+    /// Private CA bundle the Hermes provider must trust (`ssl_ca_cert`), when
+    /// the server certificate is not issued by a platform root.
+    pub ca_file: Option<PathBuf>,
     /// Also pin `agent.reasoning_overrides` from the catalog defaults. Off by
     /// default: a per-model override shadows Hermes' global `/reasoning`, which
     /// would take the level switch away from the human.
@@ -295,11 +298,25 @@ fn provider_key(label: &str, route: &str, multi_route: bool) -> String {
 
 /// `key_cmd` for one route, exactly the shape `specs/hermes-integration.md`
 /// documents: the binary, `--token --route <name>`, and this host's config.
+///
+/// The helper never starts when a path with a space is left unquoted: Hermes
+/// runs `key_cmd` through a shell (`subprocess.run(..., shell=True)`), and the
+/// default Windows install lives in `C:\Program Files`. Both words are quoted
+/// on every platform, so a POSIX path with spaces works the same way.
 fn key_cmd(binary: &str, route: &str, config: &Path) -> String {
-    format!(
-        "{binary} --token --route {route} --config {config}",
-        config = config.display()
-    )
+    let binary = shell_word(binary);
+    let config = shell_word(&config.display().to_string());
+    format!("{binary} --token --route {route} --config {config}")
+}
+
+/// Quotes one shell word unconditionally.
+///
+/// Always quoting keeps the contract identical on POSIX and Windows and is
+/// immune to later path changes (a `Program Files` install today, a
+/// `%LOCALAPPDATA%\My Tools` install tomorrow). Only a literal `"` is escaped;
+/// backslashes stay single so the value survives the YAML round-trip unchanged.
+fn shell_word(word: &str) -> String {
+    format!("\"{}\"", word.replace('"', "\\\""))
 }
 
 fn provider_entry(
@@ -332,6 +349,13 @@ fn provider_entry(
         key("key_cmd"),
         Value::String(key_cmd(&options.binary, route, &options.vault_config)),
     );
+    // A private CA (the documented self-signed/lostcut setup) is not in the
+    // platform trust store: without these two keys Hermes rejects the TLS
+    // handshake and every turn fails as "provider temporarily unavailable".
+    // `ssl_ca_cert` is the path only — no secret, no `ssl_verify: false`.
+    if let Some(ca) = &options.ca_file {
+        entry.insert(key("ssl_ca_cert"), Value::String(ca.display().to_string()));
+    }
 
     let mut model_map = Mapping::new();
     for model in models {
@@ -803,6 +827,7 @@ mod tests {
             target: dir.join("config.yaml"),
             vault_config: dir.join("vault.yaml"),
             binary: "/usr/local/bin/vault-client".to_string(),
+            ca_file: None,
             pin_thinking: false,
             dry_run,
         }
@@ -1146,12 +1171,13 @@ ui:
                 .as_str(),
             Some(
                 format!(
-                    "/usr/local/bin/vault-client --token --route openai --config {}",
+                    "\"/usr/local/bin/vault-client\" --token --route openai --config \"{}\"",
                     dir.path().join("vault.yaml").display()
                 )
                 .as_str()
             )
         );
+
         assert_eq!(
             at(&root, &["providers", "hcl-openai", "base_url"])
                 .unwrap()
@@ -1170,6 +1196,33 @@ ui:
         );
     }
 
+    /// Hermes runs `key_cmd` with `shell=True`: an unquoted Windows path with a
+    /// space never starts. The default install lives in `C:\Program Files`.
+    #[test]
+    fn windows_key_cmd_paths_are_quoted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut options = options(dir.path(), false);
+        options.binary = r"C:\Program Files\HermesCryptoLock\vault-client.exe".to_string();
+        options.vault_config = PathBuf::from(r"C:\ProgramData\hermes\vault.yaml");
+        options.ca_file = Some(PathBuf::from(r"C:\ProgramData\hermes\tls\root-ca.pem"));
+        let built = plan(None, &document(), &options).unwrap();
+        let root = parse(&built.text);
+        assert_eq!(
+            at(&root, &["providers", "hcl-openai", "key_cmd"])
+                .unwrap()
+                .as_str(),
+            Some(
+                "\"C:\\Program Files\\HermesCryptoLock\\vault-client.exe\" --token --route openai --config \"C:\\ProgramData\\hermes\\vault.yaml\""
+            )
+        );
+        // A private CA must reach Hermes, or every turn dies in the TLS handshake.
+        assert_eq!(
+            at(&root, &["providers", "hcl-openai", "ssl_ca_cert"])
+                .unwrap()
+                .as_str(),
+            Some(r"C:\ProgramData\hermes\tls\root-ca.pem")
+        );
+    }
     #[test]
     fn generator_keeps_the_files_line_endings() {
         let dir = tempfile::tempdir().unwrap();

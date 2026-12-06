@@ -2,15 +2,15 @@
 # Hermes Crypto Lock — install the client (and optionally the lease broker)
 # on a Linux host that runs Hermes Agent.
 #
-#   sudo ./install-client.sh --version 1.2.3
-#   sudo ./install-client.sh --version 1.2.3 --broker --user hermes
+#   sudo ./install-client.sh --version 1.2.4
+#   sudo ./install-client.sh --version 1.2.4 --broker --user hermes
 #   ./install-client.sh --binary-dir ./target/release --dest ~/.local/bin --no-service
 #   sudo ./install-client.sh --uninstall           # stop the broker, remove the binary
 #   sudo ./install-client.sh --uninstall --purge   # ...and drop vault.yaml + CA
 set -euo pipefail
 
 REPO="${HCL_REPO:-WendyH/hermes-crypto-lock}"
-VERSION="${HCL_VERSION:-1.2.3}"
+VERSION="${HCL_VERSION:-1.2.4}"
 DEST="/usr/local/bin"
 CONFIG_DIR="/etc/hermes-crypto-lock"
 SERVICE_USER="${SUDO_USER:-hermes}"
@@ -27,12 +27,14 @@ AUTH_TOKEN="${HCL_AUTH_TOKEN:-}"
 PIN="${HCL_PIN:-}"
 CA_FILE="${HCL_CA_FILE:-}"
 SOCKET="${HCL_BROKER_SOCKET:-}"
+SKIP_HERMES=0
+SKIP_HERMES_CONFIG=0
 
 usage() {
   cat <<'EOF'
 Usage: install-client.sh [options]
 
-  -v, --version VER     release to install (default: 1.2.3, env HCL_VERSION)
+  -v, --version VER     release to install (default: 1.2.4, env HCL_VERSION)
       --dest DIR        binary directory (default: /usr/local/bin)
       --config-dir DIR  config directory (default: /etc/hermes-crypto-lock)
       --binary PATH     use a local vault-client binary
@@ -45,6 +47,10 @@ Usage: install-client.sh [options]
       --pin PIN         SPKI SHA-256 pin of the server certificate
       --ca-file PATH    private CA certificate (sets verify_platform_roots: false)
       --socket PATH     broker socket (default: /run/<runtime-dir>/broker.sock)
+      --skip-hermes     do not install the plugin / touch the Hermes config
+      --skip-hermes-config
+                        install the plugin but leave config.yaml alone
+      --hermes-home DIR Hermes home (default: $HERMES_HOME, /home/<user>/.hermes)
       --uninstall       remove the client: stop/disable hcl-broker.service, delete
                         the vault-client binary; kept by default: vault.yaml, CA
       --purge           with --uninstall: also remove the whole config directory
@@ -89,6 +95,9 @@ while [ $# -gt 0 ]; do
     --pin) PIN="${2:?--pin needs a value}"; shift 2 ;;
     --ca-file) CA_FILE="${2:?--ca-file needs a value}"; shift 2 ;;
     --socket) SOCKET="${2:?--socket needs a value}"; shift 2 ;;
+    --skip-hermes) SKIP_HERMES=1; shift ;;
+    --skip-hermes-config) SKIP_HERMES_CONFIG=1; shift ;;
+    --hermes-home) HERMES_HOME="${2:?--hermes-home needs a value}"; shift 2 ;;
     --uninstall) MODE=uninstall; shift ;;
     --purge) PURGE=1; shift ;;
     --no-prompt) NO_PROMPT=1; shift ;;
@@ -309,6 +318,76 @@ if [ "$BROKER" -eq 1 ]; then
   systemctl daemon-reload
   systemctl enable hcl-broker.service >/dev/null
   log "installed and enabled hcl-broker.service for $SERVICE_USER"
+fi
+
+# --- Hermes side -------------------------------------------------------------
+# Windows installed the plugin and providers from one command while Linux needed
+# a manual tarball unpack; do the same here so both platforms behave alike.
+# Everything is opt-out: --skip-hermes leaves the agent untouched.
+HERMES_HOME_DIR="${HERMES_HOME:-}"
+if [ -z "$HERMES_HOME_DIR" ]; then
+  for candidate in "/home/$SERVICE_USER/.hermes" "$HOME/.hermes"; do
+    [ -d "$candidate" ] && HERMES_HOME_DIR="$candidate" && break
+  done
+fi
+
+if [ "$SKIP_HERMES" -eq 0 ] && [ -n "$HERMES_HOME_DIR" ] && [ -d "$HERMES_HOME_DIR" ]; then
+  plugin_src="$EXAMPLE_DIR/integrations/hermes/hcl"
+  if [ -d "$plugin_src" ]; then
+    install -d -m 0755 "$HERMES_HOME_DIR/plugins"
+    rm -rf "$HERMES_HOME_DIR/plugins/hcl"
+    cp -r "$plugin_src" "$HERMES_HOME_DIR/plugins/hcl"
+    [ "$(id -u)" -eq 0 ] && chown -R "$SERVICE_USER": "$HERMES_HOME_DIR/plugins/hcl" 2>/dev/null || true
+    log "installed the Hermes secret-source plugin into $HERMES_HOME_DIR/plugins/hcl"
+  else
+    log "warning: integrations/hermes/hcl is not in the archive; plugin not installed"
+  fi
+
+  if [ "$SKIP_HERMES_CONFIG" -eq 0 ] && [ -f "$HERMES_HOME_DIR/config.yaml" ]; then
+    HERMES_PYTHON="${HERMES_PYTHON:-$(command -v python3 || true)}"
+    if [ -n "$HERMES_PYTHON" ] && "$HERMES_PYTHON" -c 'import yaml' 2>/dev/null; then
+      SOCKET="$SOCKET" "$HERMES_PYTHON" - "$HERMES_HOME_DIR/config.yaml" <<'PY'
+import os, sys, shutil, time, yaml
+path = sys.argv[1]
+socket = os.environ["SOCKET"]
+shutil.copyfile(path, f"{path}.bak-hcl-{time.strftime('%Y%m%d%H%M%S')}")
+with open(path, encoding="utf-8") as handle:
+    raw = handle.read()
+config = yaml.safe_load(raw) or {}
+plugins = config.setdefault("plugins", {})
+enabled = plugins.setdefault("enabled", [])
+if isinstance(enabled, list) and "hcl" not in enabled:
+    enabled.append("hcl")
+if not isinstance(config.get("secrets"), dict):
+    config["secrets"] = {}
+config["secrets"]["hcl"] = {"enabled": True, "socket": socket}
+with open(path, "w", encoding="utf-8", newline="\r\n" if "\r\n" in raw else "\n") as handle:
+    yaml.safe_dump(config, handle, sort_keys=False, allow_unicode=True)
+print("plugins.hcl and secrets.hcl synced")
+PY
+      log "enabled secrets.hcl in $HERMES_HOME_DIR/config.yaml (backup saved)"
+    else
+      log "warning: python3 with PyYAML not found; enable plugins.hcl and secrets.hcl by hand"
+    fi
+  fi
+
+  # Providers come from the server catalog: one approval, then the model list,
+  # key_cmd and the private CA all land in config.yaml correctly.
+  if [ "$SKIP_HERMES_CONFIG" -eq 0 ] && [ "$BROKER" -eq 1 ]; then
+    log "starting hcl-broker and asking for one approval (check Telegram)"
+    systemctl restart hcl-broker.service || true
+    tried=0
+    while [ "$tried" -lt 60 ]; do
+      if vault-client --write-hermes-config --config "$CONFIG_DIR/vault.yaml" >/dev/null 2>&1; then
+        log "wrote HCL providers into the Hermes config"
+        break
+      fi
+      tried=$((tried + 1))
+      sleep 5
+    done
+    [ "$tried" -lt 60 ] || log "warning: no lease yet; approve in Telegram, then run:
+       vault-client --write-hermes-config --config $CONFIG_DIR/vault.yaml"
+  fi
 fi
 
 cat <<EOF

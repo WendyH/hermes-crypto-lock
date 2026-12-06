@@ -96,7 +96,7 @@ async fn proxy_request(
     }
 
     let normalized_path = normalize_path(&raw_path, &ctx)?;
-    if !normalized_path.starts_with(&route.path_prefix) {
+    if !path_matches_prefix(&normalized_path, &route.path_prefix) {
         return Err(ApiError::route_not_allowed(&ctx));
     }
 
@@ -123,6 +123,23 @@ async fn proxy_request(
             error!(?err, route = %route_name, "upstream URL join failed");
             ApiError::internal(&ctx)
         })?;
+    if !url
+        .path()
+        .starts_with(route.upstream_url.path().trim_end_matches('/'))
+    {
+        // `Url::join` replaces the last path segment when the base has no
+        // trailing slash: `https://api.example/provider` + `v1/chat` becomes
+        // `https://api.example/v1/chat`, silently dropping `/provider`. Reject the
+        // route instead of sending the request somewhere else; config validation
+        // flags the same shape at load time.
+        error!(
+            route = %route_name,
+            upstream = %route.upstream_url,
+            joined = %url,
+            "upstream_url needs a trailing slash; the last path segment would be lost"
+        );
+        return Err(ApiError::internal(&ctx));
+    }
     if let Some(query) = parts.uri.query() {
         url.set_query(Some(query));
     }
@@ -239,6 +256,28 @@ fn normalize_path(raw: &str, ctx: &RequestContext) -> Result<String, ApiError> {
     Ok(format!("/{trimmed}"))
 }
 
+/// `path_prefix` is a prefix of the **upstream** path, while the client's own
+/// base URL carries the same prefix (`https://h/proxy/<route>/v1` → request path
+/// `/v1/chat/completions`). A literal `starts_with` therefore rejects every
+/// documented client: with `path_prefix: "/v1/"` the path is `/v1/...` and never
+/// begins with `v1/`, so all proxied calls answered `403 route_not_allowed`.
+/// Accept the prefix with or without its leading/trailing slash; keeping the
+/// segment boundary means `/v10/...` still does not match `/v1`.
+fn path_matches_prefix(path: &str, prefix: &str) -> bool {
+    let bare = prefix.trim_matches('/');
+    let trimmed = path.trim_matches('/');
+    if bare.is_empty() {
+        return true;
+    }
+    if !trimmed.starts_with(bare) {
+        return false;
+    }
+    if trimmed.len() == bare.len() {
+        return true;
+    }
+    matches!(trimmed.as_bytes()[bare.len()], b'/' | b'?')
+}
+
 fn outbound_headers(
     incoming: &HeaderMap,
     inject_name: &str,
@@ -320,4 +359,31 @@ where
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_matches_prefix;
+
+    #[test]
+    fn documented_prefix_allows_the_documented_client() {
+        // The regression: `"/v1/".starts_with` never matched `/v1/...`, so every
+        // proxied call answered 403 route_not_allowed.
+        assert!(path_matches_prefix("/v1/chat/completions", "/v1/"));
+        assert!(path_matches_prefix("/v1/models", "/v1/"));
+        assert!(path_matches_prefix("/v1", "/v1/"));
+    }
+
+    #[test]
+    fn prefix_keeps_the_segment_boundary() {
+        assert!(!path_matches_prefix("/v10/chat/completions", "/v1/"));
+        assert!(!path_matches_prefix("/openai-dev/chat", "/openai"));
+        assert!(path_matches_prefix("/openai/chat", "/openai"));
+    }
+
+    #[test]
+    fn root_prefix_allows_everything() {
+        assert!(path_matches_prefix("/anything", "/"));
+        assert!(path_matches_prefix("/", "/"));
+    }
 }

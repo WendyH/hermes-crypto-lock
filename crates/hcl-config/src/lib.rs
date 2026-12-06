@@ -864,6 +864,16 @@ impl ServerConfig {
                         "must use the https scheme",
                     );
                 }
+                // A base URL without a trailing slash is joined as a *file*:
+                // `https://api.example/provider` + `v1/chat` drops `/provider`
+                // and the request lands on a different endpoint. The server also
+                // refuses such a route at request time; reject it at load time.
+                if route.upstream_url.path() != "/" && !route.upstream_url.path().ends_with('/') {
+                    errors.push(
+                        format!("{route_path}.upstream_url"),
+                        "must end with '/' when it has a path (e.g. https://api.example/provider/)",
+                    );
+                }
                 if route.inject_header.is_empty() {
                     errors.push(format!("{route_path}.inject_header"), "must not be empty");
                 }

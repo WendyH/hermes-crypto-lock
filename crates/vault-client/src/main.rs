@@ -219,6 +219,7 @@ async fn write_hermes_config(
         target: target.unwrap_or_else(default_hermes_config),
         vault_config: config_path.to_path_buf(),
         binary: current_binary(),
+        ca_file: config.tls.ca_file.clone(),
         pin_thinking,
         dry_run,
     };

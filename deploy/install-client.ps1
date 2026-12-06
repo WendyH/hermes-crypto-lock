@@ -1,13 +1,16 @@
 # Hermes Crypto Lock - install vault-client, broker and Hermes secret source on Windows.
 #
-# One-line bootstrap from an elevated PowerShell window (no files to pre-download):
+# One-line bootstrap from a normal PowerShell window (no files to pre-download,
+# no Administrator rights needed):
 #   powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install-client.ps1 -OutFile $env:TEMP\hcl-install.ps1; & $env:TEMP\hcl-install.ps1"
 #
 # Or run the file directly:
-#   .\install-client.ps1 -Version 1.2.2 -RegisterBroker
-#   .\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.2.2-x86_64-pc-windows-msvc.zip
+#   .\install-client.ps1 -Version 1.2.4 -RegisterBroker
+#   .\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.2.4-x86_64-pc-windows-msvc.zip
 #
-# Run elevated for the default paths. The script is idempotent, never overwrites
+# Defaults are per-user (%LOCALAPPDATA%). Run elevated only for -Dest under
+# Program Files / -ConfigDir under ProgramData, which installs the broker as a
+# scheduled task instead of the HKCU Run entry. The script is idempotent, never overwrites
 # an existing vault.yaml and installs the Hermes plugin unless -SkipHermesPlugin
 # is passed. Use -HermesHome to target a different Hermes profile.
 #
@@ -19,8 +22,10 @@
 [CmdletBinding()]
 param(
     [string]$Version = $env:HCL_VERSION,
-    [string]$Dest = (Join-Path $env:ProgramFiles "HermesCryptoLock"),
-    [string]$ConfigDir = "C:\ProgramData\hermes",
+    # Per-user by default: no elevation, no Program Files, no ACL juggling. A
+    # machine-wide install is still available with -Dest/-ConfigDir/-NoPath off.
+    [string]$Dest = (Join-Path $env:LOCALAPPDATA "HermesCryptoLock"),
+    [string]$ConfigDir = (Join-Path $env:LOCALAPPDATA "hermes"),
     [string]$SourceZip = "",
     [switch]$NoPath,
     [switch]$RegisterBroker,
@@ -29,7 +34,9 @@ param(
     [switch]$SkipHermesPlugin,
     [switch]$SkipHermesConfig,
     [switch]$SkipFirstRun,
-    [string]$HermesHome = (Join-Path $env:LOCALAPPDATA "Hermes"),
+    # Hermes home: the documented default is `%LOCALAPPDATA%\hermes` (lowercase);
+    # `%LOCALAPPDATA%\Hermes` does not exist, so the plugin landed nowhere.
+    [string]$HermesHome = $(if ($env:HERMES_HOME) { $env:HERMES_HOME } else { Join-Path $env:LOCALAPPDATA "hermes" }),
     [string]$ClientId = $env:HCL_CLIENT_ID,
     [string]$ServerUrl = $env:HCL_SERVER_URL,
     [string]$AuthToken = $env:HCL_AUTH_TOKEN,
@@ -43,7 +50,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Repo = if ($env:HCL_REPO) { $env:HCL_REPO } else { "WendyH/hermes-crypto-lock" }
-if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "1.2.2" }
+if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "1.2.4" }
 
 function Write-Step([string]$Text) { Write-Host "==> $Text" }
 function Test-Admin {
@@ -204,8 +211,11 @@ function Show-CertFingerprint([string]$Path) {
 }
 
 $isAdmin = Test-Admin
-if (-not $isAdmin -and (-not $NoPath -or $RegisterBroker -or $Dest -like "$env:ProgramFiles*")) {
-    throw "Run this script from an elevated PowerShell prompt, or pass -NoPath plus a -Dest under your profile and omit -RegisterBroker."
+# Elevation is only needed for the machine-wide layout (`Program Files`, machine
+# PATH) or a scheduled task. The default per-user install runs unelevated.
+$needsAdmin = ($Dest -like "$env:ProgramFiles*") -or ($ConfigDir -like "$env:ProgramData*")
+if (-not $isAdmin -and $needsAdmin) {
+    throw "This layout needs an elevated PowerShell (Program Files / ProgramData). Pass a -Dest under your profile for a per-user install."
 }
 
 $asset = "hermes-crypto-lock-$Version-x86_64-pc-windows-msvc.zip"
@@ -243,9 +253,15 @@ try {
     New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
     $configPath = Join-Path $ConfigDir "vault.yaml"
 
-    # First-run wizard. Nothing is prompted when vault.yaml already exists or
-    # when every value came from parameters/environment (unattended install).
-    if (-not (Test-Path -LiteralPath $configPath) -and -not $NoPrompt) {
+    # First-run wizard. Skipped when vault.yaml already exists or when every
+    # value came from parameters/environment (unattended install). It asks even
+    # with -NoPrompt when a value is still missing: writing the example file
+    # with `REPLACE_WITH…` placeholders would only move the failure to the
+    # first broker start.
+    $complete = -not [string]::IsNullOrWhiteSpace($ServerUrl) -and
+        -not [string]::IsNullOrWhiteSpace($ClientId) -and
+        -not [string]::IsNullOrWhiteSpace($AuthToken) -and (Test-Pin $Pin)
+    if (-not (Test-Path -LiteralPath $configPath) -and (-not $NoPrompt -or -not $complete)) {
         Write-Host ""
         Write-Host "Hermes Crypto Lock - first-time client setup"
         Write-Host "Ask your server admin for these values (see docs/admin/install.md)."
@@ -332,8 +348,8 @@ try {
             $answer = (Read-Host 'Private CA certificate? [y/N]').Trim()
             if ($answer -match '^(y|yes)$') { $CaFile = (Read-Host 'Path to the CA file').Trim() }
         }
-        if ($isAdmin -and -not $RegisterBroker) {
-            $answer = (Read-Host 'Register the broker as a Windows task? [Y/n]').Trim()
+        if (-not $RegisterBroker -and (-not $NoPrompt)) {
+            $answer = (Read-Host 'Register the broker to start at logon? [Y/n]').Trim()
             if ($answer -notmatch '^(n|no)$') { $RegisterBroker = $true }
         }
         Write-Host ""
@@ -387,17 +403,41 @@ try {
             "${account}:(OI)(CI)R" | Out-Null
         & icacls.exe (Join-Path $Dest "vault-client.exe") /inheritance:r /grant:r `
             "Administrators:(OI)(CI)F" "SYSTEM:(OI)(CI)F" "${account}:(OI)(CI)RX" | Out-Null
+    } else {
+        # Per-user install: the profile ACL already keeps other users out, but
+        # an explicit 0600-equivalent removes inherited `Users`/`Authenticated
+        # Users` read access on the token file.
+        & icacls.exe $configPath /inheritance:r /grant:r "${account}:(R,W)" | Out-Null
     }
 
     if (-not $NoPath) {
-        $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-        if ($machinePath -notlike "*$Dest*") {
-            [Environment]::SetEnvironmentVariable("Path", "$machinePath;$Dest", "Machine")
-            Write-Step "added $Dest to the machine PATH (open a new shell to pick it up)"
+        # A per-user install must add the directory to the *user* PATH; writing
+        # the machine PATH there needs elevation and silently fails.
+        if ($isAdmin -and $Dest -like "$env:ProgramFiles*") {
+            $target = "Machine"
+            $current = [Environment]::GetEnvironmentVariable("Path", "Machine")
+        } else {
+            $target = "User"
+            $current = [Environment]::GetEnvironmentVariable("Path", "User")
+        }
+        if ($current -notlike "*$Dest*") {
+            [Environment]::SetEnvironmentVariable("Path", "$current;$Dest", $target)
+            Write-Step "added $Dest to the $target PATH (open a new shell to pick it up)"
         }
     }
 
     if ($RegisterBroker) {
+        # A scheduled task needs elevation. Without it, fall back to the
+        # registry Run key instead: per-user, no admin, starts at logon.
+        if (-not $isAdmin) {
+            Write-Warning "registering the broker task needs an elevated shell; installing a per-user Run entry instead."
+            $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+            New-Item -Path $runKey -Force | Out-Null
+            Set-ItemProperty -Path $runKey -Name $TaskName -Value "`"$(Join-Path $Dest 'vault-client.exe')`" --broker --config `"$configPath`""
+            Write-Step "registered per-user autostart '$TaskName' (HKCU Run); starting the broker now"
+            Start-Process -FilePath (Join-Path $Dest "vault-client.exe") `
+                -ArgumentList "--broker", "--config", $configPath -WindowStyle Hidden
+        } else {
         Write-Step "registering scheduled task $TaskName for $account"
         $action = New-ScheduledTaskAction -Execute (Join-Path $Dest "vault-client.exe") `
             -Argument "--broker --config `"$configPath`""
@@ -420,6 +460,7 @@ try {
             Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
                 -Principal $principal -Settings $settings `
                 -Description "Hermes Crypto Lock lease broker (vault-client --broker)" -Force | Out-Null
+        }
         }
     }
 
@@ -470,6 +511,25 @@ try {
                     # Keep an already-enabled block pointing at the real broker,
                     # not at the built-in default pipe.
                     $yaml = Set-HermesHclSocket -Yaml $yaml -Socket $socket
+                    # The plugin declares `requires_hermes: ">=0.22.7"`: an older
+                    # Hermes loads it, logs nothing useful and never calls the
+                    # secret source, so check before claiming success.
+                    $hermesExe = Get-Command hermes -ErrorAction SilentlyContinue
+                    if ($hermesExe) {
+                        try {
+                            $raw = (& $hermesExe.Source --version 2>$null) -join ' '
+                            if ($raw -match '(\d+\.\d+\.\d+)') {
+                                $ver = [version]$Matches[1]
+                                if ($ver -lt [version]'0.22.7') {
+                                    Write-Warning "Hermes $ver is older than the plugin's required 0.22.7; upgrade Hermes or the secret source stays inert."
+                                } else {
+                                    Write-Step "Hermes $ver satisfies the plugin requirement (>=0.22.7)"
+                                }
+                            }
+                        } catch {
+                            Write-Verbose "could not read the Hermes version: $($_.Exception.Message)"
+                        }
+                    }
                     Write-NoBom $hermesConfig $yaml
                     Write-Step "enabled secrets.hcl and synced broker socket in $hermesConfig (backup saved)"
                 } else {
@@ -495,9 +555,16 @@ try {
         if ($brokerReady) {
             Write-Step "starting the lease broker ($TaskName)"
             try {
-                Start-ScheduledTask -TaskName $TaskName
+                if ($isAdmin) {
+                    Start-ScheduledTask -TaskName $TaskName
+                } else {
+                    # Per-user mode starts the broker directly (HKCU Run at logon).
+                    if (-not (Get-Process -Name "vault-client" -ErrorAction SilentlyContinue)) {
+                        Start-Process -FilePath $exe -ArgumentList "--broker", "--config", $configPath -WindowStyle Hidden
+                    }
+                }
             } catch {
-                Write-Warning "could not start $TaskName ($($_.Exception.Message)); start it manually: Start-ScheduledTask -TaskName '$TaskName'"
+                Write-Warning "could not start the broker ($($_.Exception.Message)); start it manually: `"$exe`" --broker --config `"$configPath`""
             }
             Write-Host "Approve the request in the vault bot's Telegram chat when it asks."
             Write-Host "Waiting up to 5 minutes for the lease..."
@@ -543,9 +610,13 @@ try {
     Write-Host "Next steps:"
     Write-Host "  1. Check $configPath (server_url, client_id, auth_token, tls) if placeholders remain."
     if ($brokerReady) {
-        Write-Host "  2. The broker task '$TaskName' starts at boot; restart it any time with: Start-ScheduledTask -TaskName '$TaskName'"
+        if ($isAdmin) {
+            Write-Host "  2. The broker task '$TaskName' starts at boot; restart it any time with: Start-ScheduledTask -TaskName '$TaskName'"
+        } else {
+            Write-Host "  2. The broker starts at logon (HKCU Run, '$TaskName'); restart it with: `"$(Join-Path $Dest 'vault-client.exe')`" --broker --config `"$configPath`""
+        }
     } else {
-        Write-Host "  2. Install the broker task: .\install-client.ps1 -RegisterBroker"
+        Write-Host "  2. Register the broker: .\install-client.ps1 -RegisterBroker"
     }
     Write-Host "  3. Hermes picks up HCL models after --write-hermes-config (auto unless -SkipFirstRun)."
     Write-Host "Full guide: https://github.com/$Repo/blob/main/docs/admin/install.md"

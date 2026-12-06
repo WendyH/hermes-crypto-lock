@@ -99,14 +99,14 @@ HCL этого и не обещает.
 
 ```bash
 # скачать установщики
-gh release download v1.2.3 -R WendyH/hermes-crypto-lock \
+gh release download v1.2.4 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p install-client.sh -p install-client.ps1
 
 # сервер (Linux, root)
-sudo bash install-server.sh --version 1.2.3
+sudo bash install-server.sh --version 1.2.4
 
 # клиент (Linux)
-sudo bash install-client.sh --version 1.2.3 --broker --user "$USER"
+sudo bash install-client.sh --version 1.2.4 --broker --user "$USER"
 ```
 
 Windows (PowerShell от администратора, одна команда — ничего заранее качать не нужно):
@@ -121,7 +121,7 @@ powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.gi
 
 ## Статус
 
-- Версия `1.2.0`; сервер — Linux x86_64, клиенты — Linux и Windows x86_64.
+- Версия `1.2.4`; сервер — Linux x86_64, клиенты — Linux и Windows x86_64.
 - 142 теста в шести крейтах; `cargo audit` — блокирующая проверка CI.
 - Полный цикл с живым Telegram-ботом **проверен в рабочем стенде автора** (Hermes
   Agent работает на этом решении), но воспроизводимого лога и CI-теста в

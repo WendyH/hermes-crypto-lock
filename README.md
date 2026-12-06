@@ -102,14 +102,14 @@ You need:
 
 ```bash
 # get the installers
-gh release download v1.2.3 -R WendyH/hermes-crypto-lock \
+gh release download v1.2.4 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p install-client.sh -p install-client.ps1
 
 # server (Linux, root)
-sudo bash install-server.sh --version 1.2.3
+sudo bash install-server.sh --version 1.2.4
 
 # client (Linux)
-sudo bash install-client.sh --version 1.2.3 --broker --user "$USER"
+sudo bash install-client.sh --version 1.2.4 --broker --user "$USER"
 ```
 
 Windows (an elevated PowerShell, one command — no pre-download):
@@ -124,8 +124,8 @@ cryptographic signature.
 
 ## Status
 
-- Version `1.2.0`; Linux x86_64 server and Linux/Windows x86_64 clients.
-- 142 tests across six crates; `cargo audit` is a blocking CI gate.
+- Version `1.2.4`; Linux x86_64 server and Linux/Windows x86_64 clients.
+- 197 tests across six crates; `cargo audit` is a blocking CI gate.
 - Live end-to-end approval has been exercised in the author's deployment (Hermes
   Agent runs on it), but no reproducible transcript or CI test is in this
   repository. Run the [acceptance check](docs/internal/acceptance.md) on your own

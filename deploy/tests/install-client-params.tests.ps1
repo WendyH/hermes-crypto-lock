@@ -62,8 +62,24 @@ plugins:
     Check 'second install exit code' ($LASTEXITCODE -eq 0)
     $after = (Get-FileHash -LiteralPath $cfg -Algorithm SHA256).Hash
     Check 'idempotent config' ($before -eq $after)
+
+    # A per-user install must not require elevation (regression: the default
+    # layout used to be Program Files, so a plain PowerShell aborted early).
+    $plain = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+               '-File', (Join-Path $repo 'deploy\install-client.ps1'),
+               '-NoPrompt', '-NoPath', '-Dest', (Join-Path $tmp 'userdest'),
+               '-ConfigDir', (Join-Path $tmp 'userconfig'),
+               '-SourceZip', (Join-Path $tmp 'bundle.zip'),
+               '-ServerUrl', 'https://vault.example.invalid:9443',
+               '-ClientId', 'hcl-user-01', '-AuthToken', $fakeToken,
+               '-Pin', $fakePin, '-CaFile', $ca, '-SkipFirstRun', '-SkipHermesPlugin')
+    $userLog = & powershell @plain 2>&1 | Out-String
+    Check 'per-user install needs no elevation' ($LASTEXITCODE -eq 0)
+    Check 'per-user config written' (Test-Path -LiteralPath (Join-Path $tmp 'userconfig\vault.yaml'))
+    Check 'no elevation complaint' (-not $userLog.Contains('needs an elevated PowerShell'))
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host 'install-client.ps1 parameter tests: ok'
+

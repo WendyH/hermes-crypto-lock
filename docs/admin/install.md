@@ -293,7 +293,7 @@ sudo userdel hermes-crypto-lock 2>/dev/null || true
 
 ```bash
 gh release download v1.2.3 -R WendyH/hermes-crypto-lock -p install-client.sh
-sudo bash install-client.sh --version 1.2.3
+sudo bash install-client.sh --broker --user "$USER"
 ```
 
 При первом запуске установщик сам спросит `server_url`, `client_id`, токен
@@ -301,6 +301,14 @@ sudo bash install-client.sh --version 1.2.3
 передайте `--server-url`, `--client-id`, `--auth-token`, `--pin` (лучше через
 `HCL_AUTH_TOKEN`) и `--no-prompt`. Сокет брокера по умолчанию —
 `/run/hermes-crypto-lock/broker.sock`.
+
+С `--broker` установщик делает всё, что на Windows делает одна команда: ставит
+`vault-client`, пишет `vault.yaml`, поднимает `hcl-broker.service`, копирует
+плагин в `$HERMES_HOME/plugins/hcl`, включает `plugins.hcl` и `secrets.hcl`,
+ждёт одобрения в Telegram и записывает провайдеров через
+`--write-hermes-config`. Каталог Hermes берётся из `$HERMES_HOME` (иначе
+`/home/<user>/.hermes`); флаги `--skip-hermes`, `--skip-hermes-config`,
+`--hermes-home` отключают или перенаправляют эту часть.
 
 Скрипт ставит `vault-client` в `/usr/local/bin` и создаёт
 `/etc/hermes-crypto-lock/vault.yaml` (0600) из примера. Заполните:
@@ -324,11 +332,11 @@ vault-client --config /etc/hermes-crypto-lock/vault.yaml
 ### Broker как служба
 
 Broker должен работать под **той же учётной записью**, что и Hermes Agent:
-Unix-сокет создаётся с правами `0600`.
+Unix-сокет создаётся с правами `0600`. Юнит ставится тем же `--broker` (см.
+выше) и запускается установщиком; перезапуск вручную:
 
 ```bash
-sudo bash install-client.sh --version 1.2.3 --broker --user hermes
-sudo systemctl start hcl-broker
+sudo systemctl restart hcl-broker
 journalctl -u hcl-broker -f
 ```
 
@@ -341,12 +349,20 @@ vault-client --secrets --config /etc/hermes-crypto-lock/vault.yaml
 
 ## Клиент Windows
 
-Одна команда в PowerShell **от администратора** — установщик скачается с
-GitHub и сразу запустится, файлы заранее качать не нужно:
+Одна команда в обычном PowerShell — **права администратора не нужны**, файлы
+заранее качать не нужно:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install-client.ps1 -OutFile $env:TEMP\hcl-install.ps1; & $env:TEMP\hcl-install.ps1"
 ```
+
+Установка по умолчанию пользовательская: программа в
+`%LOCALAPPDATA%\HermesCryptoLock`, `vault.yaml` — в `%LOCALAPPDATA%\hermes`,
+автозапуск брокера — запись `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+(старт при входе пользователя). Машинная установка для всех пользователей
+остаётся доступной: запустите из PowerShell от администратора и добавьте
+`-Dest "$env:ProgramFiles\HermesCryptoLock" -ConfigDir "C:\ProgramData\hermes" -RegisterBroker`
+(тогда брокер ставится задачей планировщика `HCL-LeaseBroker`).
 
 Мастер спросит адрес сервера, `client_id` и токен (ввод скрыт), затем сам
 скачает корневой CA и SPKI-pin, опубликованные рядом с релизом (ассеты
@@ -371,19 +387,22 @@ powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.gi
 Скрипт:
 
 - скачивает zip релиза и сверяет SHA-256 с `SHA256SUMS`;
-- ставит `vault-client.exe` в `C:\Program Files\HermesCryptoLock`;
-- создаёт `C:\ProgramData\hermes\vault.yaml` (не перезаписывая существующий);
-- ограничивает ACL конфига и бинарника (чтение — Administrators, SYSTEM и
-  учётная запись, запустившая установщик; если Hermes работает под отдельной
-  учёткой, добавьте её в ACL через `icacls`);
-- добавляет каталог в машинный `PATH`;
+- ставит `vault-client.exe` в `%LOCALAPPDATA%\HermesCryptoLock` (машинная
+  установка — с `-Dest`);
+- создаёт `%LOCALAPPDATA%\hermes\vault.yaml` (не перезаписывая существующий);
+- ограничивает ACL: для пользовательской установки — только текущая учётная
+  запись; для машинной — Administrators, SYSTEM и учётная запись, запустившая
+  установщик (если Hermes работает под отдельной, добавьте её через `icacls`);
+- добавляет каталог в `PATH` пользователя (машинный — только для
+  `-Dest "$env:ProgramFiles\..."`);
 - копирует `integrations/hermes/hcl` в `<HERMES_HOME>/plugins/hcl` и включает
   `secrets.hcl` в `<HERMES_HOME>/config.yaml` (backup создаётся рядом); отключить
   можно `-SkipHermesPlugin` / `-SkipHermesConfig`, а `<HERMES_HOME>` задать через
   `-HermesHome`;
-- с `-RegisterBroker` регистрирует задачу планировщика `HCL-LeaseBroker` на
-  старт системы под текущей учёткой (`S4U`, без сохранения пароля, с откатом на
-  `Interactive`);
+- с `-RegisterBroker` регистрирует автозапуск брокера: задачу планировщика
+  `HCL-LeaseBroker` (машинная установка, от администратора, `S4U`, без
+  сохранения пароля) или запись `HKCU\...\Run` (пользовательская установка,
+  старт при входе);
 - если релиз публикует ассеты `*-root-ca.pem` (и опционально
   `*-root-ca.pem.pin`), скачивает корневой CA и SPKI-pin, показывает SHA-256 и
   subject для сверки и подтверждает вопросами;
@@ -401,16 +420,19 @@ powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.gi
 .\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.2.3-x86_64-pc-windows-msvc.zip
 ```
 
-Для установки в пользовательский каталог без прав администратора:
+Для установки в пользовательский каталог без прав администратора (это теперь
+режим по умолчанию, флаги нужны только чтобы указать другой путь):
 
 ```powershell
 .\install-client.ps1 -Dest "$env:LOCALAPPDATA\HermesCryptoLock" `
   -ConfigDir "$env:LOCALAPPDATA\hermes" -NoPath
 ```
 
-Проверка:
+Проверка (путь зависит от режима установки):
 
 ```powershell
+& "$env:LOCALAPPDATA\HermesCryptoLock\vault-client.exe" --config "$env:LOCALAPPDATA\hermes\vault.yaml"
+# машинная установка:
 & "$env:ProgramFiles\HermesCryptoLock\vault-client.exe" --config C:\ProgramData\hermes\vault.yaml
 ```
 

@@ -16,13 +16,17 @@ You do not need the provider API key. That is the point: it stays on the server.
 
 ## Windows
 
-Open PowerShell **as Administrator** (the installer writes to `Program Files`
-and may register a scheduled task) and paste one command — no files to
-pre-download:
+Open a **normal** PowerShell window — no Administrator rights are needed (the
+installer is per-user: `%LOCALAPPDATA%\HermesCryptoLock`, config in
+`%LOCALAPPDATA%\hermes`, autostart via the `HKCU` Run key) — and paste one
+command, no files to pre-download:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install-client.ps1 -OutFile $env:TEMP\hcl-install.ps1; & $env:TEMP\hcl-install.ps1"
 ```
+
+For a machine-wide install, run it from an elevated PowerShell with
+`-Dest "$env:ProgramFiles\HermesCryptoLock" -ConfigDir "C:\ProgramData\hermes" -RegisterBroker`.
 
 The installer asks for the server URL, your client ID and the auth token
 (hidden input), then fetches the root CA and TLS pin published next to the
@@ -61,26 +65,12 @@ sudo bash install-client.sh --broker --user "$USER"
 ```
 
 `--user` must be the account that runs the agent: the broker socket is `0600`
-and only that account can open it. To remove:
-`sudo bash install-client.sh --uninstall` (add `--purge` to also drop
-`vault.yaml` and the CA).
-
-The Linux installer does **not** install the Hermes plugin. The release archive
-contains it; download and unpack the archive, then copy the `hcl/` directory:
-
-```bash
-gh release download v1.2.3 -R WendyH/hermes-crypto-lock \
-  -p 'hermes-crypto-lock-1.2.3-x86_64-unknown-linux-gnu.tar.gz'
-tar -xzf hermes-crypto-lock-1.2.3-x86_64-unknown-linux-gnu.tar.gz
-mkdir -p "${HERMES_HOME:-$HOME/.hermes}/plugins"
-cp -r hermes-crypto-lock-1.2.3/integrations/hermes/hcl \
-  "${HERMES_HOME:-$HOME/.hermes}/plugins/hcl"
-```
-
-Do not copy `secrets_hcl.py` as the plugin; it is a diagnostic CLI.
-
-Then enable `secrets.hcl` in the Hermes config as described in
-[Hermes integration](../engineering/hermes-integration.md).
+and only that account can open it. One command does it all — binary, config,
+the `hcl-broker` unit, the Hermes plugin, `plugins.hcl`/`secrets.hcl`, and the
+providers generated from the server catalog after you press **Approve**. Pass
+`--hermes-home` if Hermes lives elsewhere, or `--skip-hermes` to leave the agent
+untouched. To remove: `sudo bash install-client.sh --uninstall` (add `--purge`
+to also drop `vault.yaml` and the CA).
 
 ## First run
 
