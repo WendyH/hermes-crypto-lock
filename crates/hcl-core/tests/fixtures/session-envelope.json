@@ -1,0 +1,16 @@
+{
+  "client_id": "hermes-win-prod-01",
+  "session_id": "CQkJCQkJCQkJCQkJCQkJCQ",
+  "sk_c": "1111111111111111111111111111111111111111111111111111111111111111",
+  "sk_s": "2222222222222222222222222222222222222222222222222222222222222222",
+  "kdf_salt": "3333333333333333333333333333333333333333333333333333333333333333",
+  "nonce": "444444444444444444444444",
+  "plaintext": "{\"client_id\":\"hermes-win-prod-01\",\"issued_at\":\"2026-02-11T12:01:03Z\",\"lease_expires_at\":\"2026-02-11T20:01:03Z\",\"proxies\":{\"openai\":{\"base_url\":\"https://vault.example.com:8443/proxy/openai/v1\",\"lease_token\":\"hcl_lease_FIXTURE\"}},\"schema_version\":1,\"secrets\":{\"LOCAL_DB_PASS\":\"pw-fixture\"},\"session_id\":\"CQkJCQkJCQkJCQkJCQkJCQ\"}",
+  "envelope": {
+    "v": 1,
+    "alg": "AES-256-GCM",
+    "nonce": "RERERERERERERERE",
+    "aad": "SENMMS1TRVNTSU9OARJoZXJtZXMtd2luLXByb2QtMDEJCQkJCQkJCQkJCQkJCQkJe06Qm75__kTEZaIgA31gjuNYl9Me-XLwf3SJLLD3PxMPqmhO0ohnuX9Kai3uXfjOl052twGOPyKhxM8meFcPIDMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMz",
+    "ciphertext": "N0aV8YLQHx0t-O8sxpAjVROA_qrcVoM9I2EH2AKKu5thsRncSbz65tsGQz49CutE01ky3fw3Ifn00GUGLphLUMctYWJrbEQRG1CsZOZaqWI4vgLXNKSlwzENsf8XtgpQIp-LbrNVYZ_CYFonJrKCCtGaGddoDjxAtTl2ZGnn9ymMCvcQ6Ba8BMfXAph7AqrJNIZa_DUHSRKsQyLcWAMOCqjGDFUUTO7vO8TzebehUbH5fjwnufj-gh5Z-89oz-cTYGTB-Te9iR_qXV3Mcn3kqPPr2CNlzTNHILPNLrqwbfMirerhogCmIuHHMnf9-iTBVmjmGv1QjtFIkXUtyOHhX_VlvWykcSNFL-Gghmw_GPtx5IK8IqSp6tZfirFCn1WvRqRSLBcoVPDfYRs62d54bhVIVVcoE3QczFBtOupK6v6EVzChqUDDUdAbJpJXIzQAJLJgC4B8"
+  }
+}

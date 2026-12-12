@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      # The channel comes from rust-toolchain.toml, so a new `stable` release
+      # cannot turn a green build red on a clippy lint added in a minor version.
+      - name: Rust toolchain
+        run: rustup show
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Release build
+        run: cargo build --release --workspace
+      - name: No OpenSSL in the dependency graph
+        shell: bash
+        run: |
+          # `openssl-probe` (pulled in by rustls-platform-verifier) only looks
+          # for certificate paths; it does not link libssl. Match package names,
+          # not substrings.
+          if cargo tree --workspace --all-features | grep -E '(^|[^a-z-])openssl(-sys)? v[0-9]'; then
+            echo "::error::OpenSSL must not be in the dependency graph (AC-36)"
+            exit 1
+          fi
+
+      # AC-36: the release binary must run on a clean Windows host without an
+      # OpenSSL installation and must not import libssl/libcrypto.
+      - name: Windows binary - no OpenSSL imports, runs on Windows (AC-36)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD 'target\release\vault-client.exe'
+          if (-not (Test-Path $exe)) { throw "missing $exe" }
+          $p = Start-Process -FilePath $exe -ArgumentList '--config','C:\hcl-definitely-missing.yaml' -PassThru -Wait
+          if ($p.ExitCode -ne 3) { throw "vault-client exited with $($p.ExitCode), expected 3 (missing config)" }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (Test-Path $vswhere) {
+            $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            $dumpbin = Get-ChildItem -Path (Join-Path $vs 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe') -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+            if ($dumpbin) {
+              $imports = & $dumpbin.FullName /dependents $exe | Out-String
+              Write-Host $imports
+              if ($imports -match 'libssl|libcrypto') { throw 'the binary imports OpenSSL' }
+            } else {
+              Write-Warning 'dumpbin not found; dependency-graph check above still proves no openssl-sys'
+            }
+          }
+
+      - name: Windows client installer (offline smoke test)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./deploy/tests/install-hcl.test.ps1
+
+      - name: Linux client installer (syntax)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash -n deploy/install-hcl-client.sh deploy/install.sh
+
+  specs:
+    name: spec graph
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install validator dependencies
+        run: python -m pip install --disable-pip-version-check pyyaml
+
+      - name: Validate spec graph and OpenAPI
+        run: python scripts/validate_specs.py
+
+      # The `/hcl` chat command formats CLI JSON; its tests need no Hermes and
+      # no broker, so they run beside the spec validator.
+      - name: Test the /hcl chat command
+        run: python -m unittest discover -s integrations/hermes/tests -v
+
+  security:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: rustup show
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit
+        run: cargo audit

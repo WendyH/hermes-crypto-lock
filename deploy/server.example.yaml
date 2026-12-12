@@ -1,0 +1,60 @@
+version: 1
+
+public_base_url: "https://vault.example.com:8443"
+bind: "0.0.0.0:8443"
+metrics_bind: "127.0.0.1:9101"
+
+tls:
+  cert_path: "/etc/hermes-crypto-lock/tls/fullchain.pem"
+  key_path: "/etc/hermes-crypto-lock/tls/privkey.pem"
+  min_protocol: "tls13"
+
+telegram_shared_bot_token: "123456789:REPLACE_WITH_BOT_TOKEN"
+
+# Language of the approval cards a human reads in Telegram: `en` (default) or
+# `ru`. It affects the card, its buttons and the result lines only; logs and the
+# CLI stay English.
+message_language: en
+
+limits:
+  init_per_minute_per_client: 10
+  status_per_minute_per_client: 60
+  init_per_minute_per_ip: 20
+  proxy_per_minute_per_lease: 300
+
+clients:
+  - client_id: "hermes-win-prod-01"
+    description: "Windows Server 2019, DC-01"
+    auth_token_hash: "blake3$0000000000000000000000000000000000000000000000000000000000000000"
+    vault_file_path: "/var/lib/hermes-crypto-lock/vaults/hermes-win-prod-01.vault"
+    telegram:
+      mode: shared
+      chat_id: -1001234567890
+      message_thread_id: 42
+    approver_ids: [111111111]
+    allowed_cidrs: ["203.0.113.0/24"]
+    max_pending_sessions: 1
+    session_ttl_seconds: 900
+    lease_ttl_seconds: 28800
+    bind_lease_to_peer_ip: true
+    proxy_routes:
+      openai:
+        upstream_url: "https://api.openai.com"
+        secret_key: "OPENAI_API_KEY"
+        inject_header: "Authorization"
+        inject_format: "Bearer {secret}"
+        path_prefix: "/v1/"
+        allowed_methods: ["GET", "POST"]
+    enabled: true
+
+  - client_id: "hermes-mac-design"
+    auth_token_hash: "blake3$1111111111111111111111111111111111111111111111111111111111111111"
+    vault_file_path: "/var/lib/hermes-crypto-lock/vaults/hermes-mac-design.vault"
+    telegram:
+      mode: dedicated
+      bot_token: "987654321:REPLACE_WITH_DEDICATED_BOT_TOKEN"
+      chat_id: 222222222
+    approver_ids: [222222222]
+    max_pending_sessions: 1
+    session_ttl_seconds: 300
+    lease_ttl_seconds: 14400

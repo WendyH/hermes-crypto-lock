@@ -1,0 +1,36 @@
+[Unit]
+Description=Hermes Crypto Lock vault server
+Documentation=https://github.com/WendyH/hermes-crypto-lock
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+EnvironmentFile=@CONFIG_DIR@/server.env
+ExecStart=@PREFIX@/bin/hcl-server --config @CONFIG_DIR@/server.yaml serve
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+
+# The server holds the master key in RAM only. It writes nothing except its
+# log (stdout -> journal) and the vault files below.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+ReadWritePaths=@STATE_DIR@
+ReadOnlyPaths=@CONFIG_DIR@
+
+[Install]
+WantedBy=multi-user.target
