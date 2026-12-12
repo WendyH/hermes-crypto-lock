@@ -14,7 +14,7 @@ Self-contained build. Full documentation:
 | `deploy/install-hcl.ps1` | Windows client installer (per-user, no admin) |
 | `deploy/install-hcl-client.sh` | Linux client installer (systemd **user** unit) |
 | `deploy/systemd/` | systemd units; `.in` files are filled by the installer |
-| `deploy/server.example.yaml` | server configuration reference |
+| `deploy/config.example.toml` | server configuration reference |
 | `integrations/hermes/` | Hermes secret-source plugin |
 | `README.md` | project overview |
 

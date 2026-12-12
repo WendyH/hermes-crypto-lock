@@ -40,7 +40,7 @@ jobs:
           mkdir -p "$root/bin" "$root/deploy/systemd" "$root/deploy/windows" "$root/integrations/hermes"
           cp target/release/hcl target/release/hcl-server target/release/vault-client "$root/bin/"
           cp deploy/install.sh deploy/install-hcl.ps1 deploy/install-hcl-client.sh \
-             deploy/server.example.yaml deploy/README.md "$root/deploy/"
+             deploy/config.example.toml deploy/README.md "$root/deploy/"
           cp deploy/systemd/*.in "$root/deploy/systemd/"
           cp README.md "$root/"
           cp integrations/hermes/secrets_hcl.py integrations/hermes/README.md "$root/integrations/hermes/"

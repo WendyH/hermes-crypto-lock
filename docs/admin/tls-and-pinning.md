@@ -21,7 +21,7 @@ sudo chmod 0750 /etc/hermes-crypto-lock/tls
 sudo chmod 0640 /etc/hermes-crypto-lock/tls/*
 ```
 
-`server.example.yaml` expects exactly these names. If you use different names,
+`config.example.toml` expects exactly these names. If you use different names,
 change `tls.cert_path` and `tls.key_path` together.
 
 A self-signed certificate must be a **leaf** (`CA:FALSE`), not a CA. rustls

@@ -92,7 +92,7 @@ tags: [acceptance, traceability, tests]
 | AC-37 | `vault create` не перезаписывает существующий файл и увеличивает `generation` при update | `create_never_overwrites_an_existing_vault`, `create_then_update_bumps_generation_and_keeps_secrets` | покрыт |
 | AC-38 | Параллельная запись даёт `vault_busy`, файл не повреждается | `a_locked_vault_is_reported_as_busy` | покрыт |
 | AC-39 | `vault create --stdin` не оставляет открытый JSON на диске | `vault_create_from_stdin_leaves_no_plaintext` | покрыт |
-| AC-40 | `check` возвращает `0` на валидном конфиге и `2` на битом vault | `check_exits_zero_on_a_valid_config_and_two_on_a_broken_vault`; вручную: `check` на копии `deploy/server.example.yaml` → `0` с валидными vault, `2` для отсутствующего, обрезанного и зашифрованного чужим ключом контейнера | покрыт |
+| AC-40 | `check` возвращает `0` на валидном конфиге и `2` на битом vault | `check_exits_zero_on_a_valid_config_and_two_on_a_broken_vault`; вручную: `hcl server config validate` на копии `deploy/config.example.toml` → `0` с валидными vault, `2` для отсутствующего, обрезанного и зашифрованного чужим ключом контейнера | покрыт |
 | AC-40a | Vault-файл после создания и перезаписи читаем только владельцем (`0600`, POSIX) | `the_rewritten_vault_is_readable_only_by_its_owner` | покрыт |
 
 ## Интеграция с Hermes Agent
@@ -126,4 +126,4 @@ tags: [acceptance, traceability, tests]
 4. `cargo audit` не находит уязвимостей в зависимостях.
 5. `hcl-server check` проходит на эталонном конфиге; протестирован полный цикл с реальным Telegram-ботом.
 
-   `check` проверен на копии `deploy/server.example.yaml` во всех четырёх ветках (валидные vault, отсутствующий, обрезанный, чужой мастер-ключ). Полный цикл с реальным Telegram-ботом выполнен на рабочем стенде автора (Hermes Agent работает на этом решении); воспроизводимого лога в репозитории нет, поэтому CI его не проверяет.
+   `hcl server config validate` проверен на копии `deploy/config.example.toml` во всех четырёх ветках (валидные vault, отсутствующий, обрезанный, чужой мастер-ключ). Полный цикл с реальным Telegram-ботом выполнен на рабочем стенде автора (Hermes Agent работает на этом решении); воспроизводимого лога в репозитории нет, поэтому CI его не проверяет.

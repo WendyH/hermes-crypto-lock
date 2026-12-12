@@ -1,0 +1,59 @@
+# Hermes Crypto Lock 2.0 — server configuration reference.
+#
+# `hcl server setup` writes a working file; this is the annotated shape.
+# Paths follow the Linux installer. The master key is `<config-dir>/master.key`,
+# not a field here.
+
+[server]
+listen = "0.0.0.0:9443"
+url = "https://hcl.example.com:9443"   # public URL; clients must reach it
+state_dir = "/var/lib/hermes-crypto-lock"
+log = "info"                           # trace|debug|info|warn|error
+
+[tls]
+mode = "files"                         # "auto": self-signed; "files": your cert
+days = 365                             # lifetime for mode="auto"
+cert = "/etc/hermes-crypto-lock/tls/cert.pem"
+key = "/etc/hermes-crypto-lock/tls/key.pem"
+# Root CA published to clients as `ca.pem` when the certificate is issued by a
+# private CA. Omit it for a self-signed certificate: the certificate is the CA.
+ca = "/etc/hermes-crypto-lock/tls/root-ca.pem"
+
+[telegram]
+bot_token = "env:HCL_BOT_TOKEN"        # or a literal token in a 0600 file
+chat_id = -1001234567890
+approvers = [111111111]                # allowlist of Telegram user ids
+language = "ru"                        # "en" (default) or "ru"
+
+[providers.commandcode]
+upstream = "https://api.example.com/provider/"
+secret = "COMMANDCODE_API_KEY"         # name of a vault secret, not the value
+header = "Authorization"
+format = "Bearer {secret}"
+path_prefix = "/v1/"                   # must NOT be part of `upstream`
+methods = ["GET", "POST"]
+models_source = "merge"                # upstream|catalog|merge
+
+[defaults]
+providers = ["commandcode"]
+allow = ["203.0.113.20/32"]            # client egress CIDRs when ip_binding = true
+ip_binding = true
+session_ttl = "15m"                    # approval window
+lease_ttl = "8h"
+max_pending = 1
+renewal = "on_activity"
+proxy_timeout = "10m"
+
+[limits]
+enroll_starts_per_minute_per_ip = 10
+leases_per_minute_per_client = 10
+proxy_per_minute_per_lease = 300
+
+# Clients are created by `hcl server client add <label> --allow <cidr>`, which
+# writes the section below (token hash, vault path, inherited catalog and
+# providers). Do not add one by hand unless you know the token hash.
+#
+# [clients.laptop-01]
+# label = "laptop-01"
+# allow = ["203.0.113.20/32"]
+# enabled = true
