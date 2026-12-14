@@ -15,6 +15,7 @@ when the lease is missing or expired.
 | `hcl broker --install/--uninstall/--status` | autostart and discovery | status |
 | `hcl token --provider <route> [--ensure]` | one lease token for a provider | `{"access_token":"hcl_lease_…","expires_in":…}` |
 | `hcl secrets` | the `direct` secrets once | `{"KEY":"VALUE"}` |
+| `hcl platform-secret <NAME>` | a startup credential, readable for the whole lease | `{"v":1,"name":…,"value":…}` |
 | `hcl activity` | report a new chat message (re-arms one approval) | state |
 | `hcl renew` | ask for a new approval and wait | result |
 | `hcl status [--json]` | config, lease, broker, routes | human or JSON |
@@ -23,8 +24,12 @@ when the lease is missing or expired.
 | `hcl write-hermes-config [--dry-run]` | write `hcl-*` providers into Hermes | diff/status |
 | `hcl logout` | remove the local config | — |
 
-`hcl token`, `hcl secrets`, `hcl activity` and `hcl renew` require a broker. They
-never contact the server directly and never print the long-lived provider key.
+`hcl token`, `hcl secrets`, `hcl platform-secret`, `hcl activity` and `hcl renew` require a
+broker. They never contact the server directly and never print the long-lived provider key.
+
+A **platform secret** is a direct secret named in `platform_secrets` in `client.toml`
+(`["TELEGRAM_BOT_TOKEN"]`). The broker keeps it for the whole lease, so a gateway restart
+reads the same value without a new approval; everything not listed stays one-shot.
 
 `hcl token --ensure` probes the broker, starts it detached if it is dead, waits
 for the pipe and then mints. Hermes' generated `key_cmd` uses it, so a dead

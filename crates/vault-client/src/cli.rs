@@ -16,6 +16,8 @@ pub enum Mode {
     Token { route: String },
     /// One-off read of `direct` secrets.
     Secrets,
+    /// A startup credential that stays readable for the whole lease.
+    PlatformSecret { name: String },
     /// Tell the broker that a new message appeared in the agent's chat.
     Activity,
     /// Ask for a new approval without restarting the broker.

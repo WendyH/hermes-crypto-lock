@@ -18,6 +18,11 @@ pub struct ApprovalRequest {
     pub direct_secret_count: u16,
     pub proxy_route_count: u16,
     pub lease_ttl_seconds: u32,
+    /// The profile renews this lease without a card until `chain_ttl_seconds`
+    /// from the approval. The card must say so: one Approve covers the whole
+    /// chain, not just `lease_ttl_seconds`.
+    pub renewal_continuous: bool,
+    pub chain_ttl_seconds: u32,
     pub requested_at: SystemTime,
     pub expires_at: SystemTime,
 }
@@ -133,6 +138,31 @@ pub trait ApprovalChannel: Send + Sync {
     ) -> Result<(), ChannelError>;
     /// Update the message with the final state (approved/denied/revoked/expired).
     async fn update(&self, handle: &ApprovalHandle, outcome: Outcome) -> Result<(), ChannelError>;
+
+    /// A lease was extended without a decision. Informational only: it must
+    /// never create a request or change any state, and a channel that cannot
+    /// send it simply ignores it.
+    async fn renewed(&self, _notice: RenewalNotice) -> Result<(), ChannelError> {
+        Ok(())
+    }
+
+    /// One reminder for a card that is still pending and about to expire.
+    /// The card and its buttons stay valid; this is a second notification.
+    async fn remind(
+        &self,
+        _handle: &ApprovalHandle,
+        _minutes_left: u32,
+    ) -> Result<(), ChannelError> {
+        Ok(())
+    }
+}
+
+/// What a channel shows when the server extends a lease on its own.
+#[derive(Clone, Debug)]
+pub struct RenewalNotice {
+    pub client_id: ClientId,
+    pub expires_at: SystemTime,
+    pub chain_expires_at: SystemTime,
 }
 
 /// Test/dev channel: records requests and never decides on its own. Tests drive

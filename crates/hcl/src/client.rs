@@ -354,6 +354,16 @@ fn existing_socket(path: &Path) -> Option<String> {
     file.socket
 }
 
+/// Keep the startup-credential list across `join`/`login`: it is local policy,
+/// not something the server sends, so rewriting the config must not drop it.
+fn existing_platform_secrets(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| toml::from_str::<ClientFile>(&text).ok())
+        .map(|file| file.platform_secrets)
+        .unwrap_or_default()
+}
+
 pub fn install(explicit: Option<PathBuf>, args: InstallArgs) -> Result<i32> {
     // First, because every later step records a path: autostart and Hermes'
     // `key_cmd` must point at the installed copy, not at wherever the operator
@@ -594,8 +604,10 @@ pub fn join(explicit: Option<PathBuf>, args: JoinArgs) -> Result<i32> {
         renew_before_seconds: None,
         auto_renew: None,
         rearm_on_activity: None,
+        cache_platform_secrets: None,
         log_level: None,
         log_file: None,
+        platform_secrets: existing_platform_secrets(&config_path),
     };
     file.save(&config_path)?;
     let internal = file.to_internal(Some(ca_path.clone())).map_err(msg)?;
@@ -805,8 +817,10 @@ pub fn login(explicit: Option<PathBuf>, args: LoginArgs) -> Result<i32> {
         renew_before_seconds: None,
         auto_renew: None,
         rearm_on_activity: None,
+        cache_platform_secrets: None,
         log_level: None,
         log_file: None,
+        platform_secrets: existing_platform_secrets(&config_path),
     };
     file.save(&config_path)?;
     let internal = file.to_internal(Some(ca_path.clone())).map_err(msg)?;
@@ -1224,6 +1238,16 @@ fn absolute(path: &Path) -> Option<PathBuf> {
 pub fn secrets(explicit: Option<PathBuf>) -> Result<i32> {
     let (_config_path, _file, config) = client_config(explicit)?;
     run_mode(&config, Mode::Secrets)
+}
+
+pub fn platform_secret(explicit: Option<PathBuf>, name: &str) -> Result<i32> {
+    let (_config_path, _file, config) = client_config(explicit)?;
+    run_mode(
+        &config,
+        Mode::PlatformSecret {
+            name: name.to_string(),
+        },
+    )
 }
 
 pub fn renew(explicit: Option<PathBuf>) -> Result<i32> {

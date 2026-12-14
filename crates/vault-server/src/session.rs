@@ -91,6 +91,13 @@ pub struct SessionRecord {
     /// look identical: the broker reports "nobody answered", which is wrong and
     /// sends the operator looking for a missing message that was never sent.
     pub delivery_error: Option<String>,
+    /// Set when the one reminder for this card was sent, so a sweeper tick
+    /// cannot repeat it every second.
+    pub reminded_at: Option<DateTime<Utc>>,
+    /// Retry time after a failed reminder delivery. The card stays pending;
+    /// only the notification is delayed, so a Telegram 429 cannot turn this
+    /// into a 1 Hz loop.
+    pub reminder_retry_at: Option<DateTime<Utc>>,
     /// Built once when the session is approved; `None` until then.
     pub lease: Option<Arc<LeaseRecord>>,
     /// Serializes envelope construction across concurrent `status` polls.
@@ -294,6 +301,62 @@ impl SessionStore {
         expired
     }
 
+    /// Pending sessions whose reminder is due. The caller owns the per-profile
+    /// reminder window; the store only knows the state. `now` also drives the
+    /// retry spacing after a failed delivery.
+    pub fn pending_without_reminder(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Vec<(ApprovalRef, ClientId, DateTime<Utc>)> {
+        self.map
+            .iter()
+            .filter_map(|entry| {
+                let guard = match entry.value().lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                (matches!(guard.state, SessionState::Pending)
+                    && guard.reminded_at.is_none()
+                    && guard.reminder_retry_at.is_none_or(|at| at <= now))
+                .then(|| {
+                    (
+                        guard.approval_ref,
+                        guard.client_id.clone(),
+                        guard.expires_at,
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Marks the reminder as sent so the sweeper cannot repeat it every tick.
+    pub fn mark_reminded(&self, approval_ref: &ApprovalRef, now: DateTime<Utc>) {
+        let Some(session_id) = self.by_approval_ref.get(approval_ref).map(|id| *id.value()) else {
+            return;
+        };
+        if let Some(entry) = self.map.get(&session_id) {
+            if let Ok(mut guard) = entry.value().lock() {
+                guard.reminded_at = Some(now);
+                guard.reminder_retry_at = None;
+            }
+        }
+    }
+
+    /// Clears the reminder mark after a failed delivery, so the next tick can
+    /// retry — but only after a pause: a Telegram 429 without backoff turned
+    /// this into a 1 Hz retry loop.
+    pub fn clear_reminded(&self, approval_ref: &ApprovalRef, now: DateTime<Utc>) {
+        let Some(session_id) = self.by_approval_ref.get(approval_ref).map(|id| *id.value()) else {
+            return;
+        };
+        if let Some(entry) = self.map.get(&session_id) {
+            if let Ok(mut guard) = entry.value().lock() {
+                guard.reminded_at = None;
+                guard.reminder_retry_at = Some(now + Duration::seconds(60));
+            }
+        }
+    }
+
     /// Removes the token of a session whose envelope was acked.
     pub fn mark_consumed(&self, record: &mut SessionRecord) {
         record.state = SessionState::Consumed;
@@ -361,6 +424,8 @@ mod tests {
             lease_ttl_seconds: 28_800,
             bind_lease_to_ip: true,
             delivery_error: None,
+            reminded_at: None,
+            reminder_retry_at: None,
             lease: None,
         }
     }
@@ -461,6 +526,34 @@ mod tests {
         assert!(cancelled.contains(&second_ref));
         assert_eq!(store.pending_count(&id), 0);
         assert!(store.cancel_where(|r| r.client_id == id).is_empty());
+    }
+
+    #[test]
+    fn a_reminder_is_claimed_once_and_cleared_on_failure() {
+        let store = Arc::new(SessionStore::new());
+        let id = client();
+        let record = record(&id, SessionState::Pending, 600);
+        let approval_ref = record.approval_ref;
+        store.insert(record);
+
+        let now = Utc::now();
+        let pending = store.pending_without_reminder(now);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].0, approval_ref);
+
+        store.mark_reminded(&approval_ref, now);
+        assert!(store.pending_without_reminder(now).is_empty());
+
+        // A failed Telegram send re-arms the reminder after a pause, not on the
+        // next 1-second tick: a 429 loop is worse than one lost reminder.
+        store.clear_reminded(&approval_ref, now);
+        assert!(store.pending_without_reminder(now).is_empty());
+        assert_eq!(
+            store
+                .pending_without_reminder(now + Duration::seconds(61))
+                .len(),
+            1
+        );
     }
 
     #[test]

@@ -5,7 +5,8 @@ use std::time::Duration;
 use hcl_config::ClientConfig;
 use hcl_core::ids::ClientId;
 use hcl_core::wire::{
-    ErrorCode, ErrorEnvelope, LeaseStatusResponse, SessionInitResponse, SessionStatusResponse,
+    ErrorCode, ErrorEnvelope, LeaseRenewResponse, LeaseStatusResponse, SessionInitResponse,
+    SessionStatusResponse,
 };
 use reqwest::{Response, StatusCode};
 use secrecy::{ExposeSecret, SecretString};
@@ -203,6 +204,33 @@ impl ApiClient {
         let request = self
             .http
             .get(self.endpoint("api/v1/lease/status"))
+            .header("x-hcl-lease-token", lease_token)
+            .timeout(Duration::from_secs(5));
+        let response = request.send().await.map_err(|err| {
+            if err.is_timeout() {
+                ClientError::Timeout(err.to_string())
+            } else {
+                network_error(err)
+            }
+        })?;
+        let response = self.check(response).await?;
+        parse_json(response).await
+    }
+
+    /// Ask the server to extend a live lease without opening an approval
+    /// session. A refusal (`renewed: false`) is a normal answer: the caller
+    /// falls back to the card. `min_remaining` is how much life the client
+    /// needs out of the extension; the server refuses when the chain cannot
+    /// provide it, so no renewal is ever granted that dies before the client
+    /// can ask a human.
+    pub async fn renew_lease(
+        &self,
+        lease_token: &str,
+        min_remaining: u64,
+    ) -> Result<LeaseRenewResponse, ClientError> {
+        let request = self
+            .http
+            .post(self.endpoint(&format!("api/v1/lease/renew?min_remaining={min_remaining}")))
             .header("x-hcl-lease-token", lease_token)
             .timeout(Duration::from_secs(5));
         let response = request.send().await.map_err(|err| {

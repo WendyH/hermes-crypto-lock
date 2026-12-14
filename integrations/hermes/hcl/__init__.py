@@ -27,7 +27,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from agent.secret_sources.base import (
     ErrorKind,
@@ -46,6 +46,7 @@ from .broker import (
     fetch as broker_fetch,
     hcl_dir,
     last_error,
+    platform_secret as broker_platform_secret,
 )
 
 LOGGER = logging.getLogger("hermes.secrets.hcl")
@@ -108,6 +109,26 @@ def _report_activity(socket_path: str) -> str:
     return broker_activity(socket_path=socket_path, timeout=2.0)
 
 
+def _configured_socket(cfg: dict) -> str | None:
+    """``secrets.hcl.socket`` when set: an explicit setting must beat the
+    discovery record, which may describe another broker on the same host."""
+    raw = (cfg or {}).get("socket") if isinstance(cfg, dict) else None
+    value = str(raw).strip() if raw is not None else ""
+    return value or None
+
+
+def _platform_names(cfg: dict) -> List[str]:
+    """``platform`` from ``secrets.hcl``: a list, or a comma-separated string."""
+    raw = (cfg or {}).get("platform") if isinstance(cfg, dict) else None
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [part.strip() for part in raw.split(",")]
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [str(name).strip() for name in raw if str(name).strip()]
+
+
 class HclSecretSource(SecretSource):
     name = "hcl"
     label = "HCL Broker"
@@ -130,7 +151,7 @@ class HclSecretSource(SecretSource):
         result = FetchResult()
         config = cfg if isinstance(cfg, dict) else {}
         try:
-            secrets = broker_fetch(config=config)
+            secrets = broker_fetch(config=config, socket_path=_configured_socket(config))
         except BrokerUnavailable as exc:
             return result.fail(f"HCL broker is unreachable: {exc}", ErrorKind.NETWORK)
         except ProtocolError as exc:
@@ -144,6 +165,20 @@ class HclSecretSource(SecretSource):
 
         values: Dict[str, str] = {str(k): str(v) for k, v in secrets.items()}
         # An empty mapping is normal after the one-shot delivery, not an error.
+        # Startup credentials are read separately: the broker keeps them for the
+        # whole lease, so a gateway restart does not need a new approval.
+        for name in _platform_names(config):
+            try:
+                values[name] = broker_platform_secret(
+                    name, config=config, socket_path=_configured_socket(config)
+                )
+            except BrokerRejected as exc:
+                # Not listed in client.toml, or the lease did not deliver it.
+                result.warnings.append(f"{name}: {exc}")
+            except (BrokerUnavailable, ProtocolError, OSError) as exc:
+                # The broker answered moments ago; a mid-fetch failure means it
+                # is gone. Keep the direct secrets and say what is missing.
+                result.warnings.append(f"{name}: {exc}")
         result.secrets = values
         return result
 
@@ -170,6 +205,13 @@ class HclSecretSource(SecretSource):
             "timeout_seconds": {
                 "description": "Wall-clock budget for one broker fetch",
                 "default": 10,
+            },
+            "platform": {
+                "description": (
+                    "Direct-secret names the broker keeps readable for the whole "
+                    "lease (startup credentials such as TELEGRAM_BOT_TOKEN)"
+                ),
+                "default": [],
             },
         }
 

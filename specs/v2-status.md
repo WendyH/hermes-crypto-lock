@@ -31,7 +31,8 @@ tags: [v2, status]
 | Онбординг клиента | `hcl join`, `hcl login` | `hcl://enroll/…` (одноразовый, `/v2/enroll/join`), `hcl://join/…` или device login с одобрением в Telegram → `client.toml`, `ca.pem`, `client.yaml` |
 | Клиент | `hcl status/token/secrets/renew/activity/trust/logout/doctor` | вызывают клиентскую библиотеку в процессе `hcl`; `hcl token` соблюдает контракт `key_cmd` |
 | Брокер | `hcl broker`, `--install`, `--uninstall` | в процессе `hcl`; автозапуск (schtasks на Windows, systemd user unit на Linux) |
-| Одобрение | карточка в Telegram | окно `session_ttl` 30..1800 с (по умолчанию 15 мин); новый `init` вытесняет висящую заявку; в карточке отдельно конец лиза и «Решить до … (ещё N минут)» |
+| Одобрение | карточка в Telegram | окно `session_ttl` 30..1800 с (по умолчанию 30 мин); новый `init` вытесняет висящую заявку; за `approval_reminder` одно напоминание по той же сессии; в карточке отдельно конец лиза и «Решить до … (ещё N минут)» |
+| Надёжность лиза | `POST /api/v1/lease/renew` | непрерывное продление на месте при `renewal = "continuous"`; потолок `chain_ttl` (7d), уведомление раз в `renewal_notice`; `platform_secrets` — bootstrap-класс, живёт дольше лиза, но не переживает `state:"revoked"`; истёкший лиз остаётся tombstone'ом на час, 401 — только неизвестный токен |
 | Чат Hermes | `/hcl status|doctor|renew|logs` | плагин `commands.py`; CLI вызывается в рабочем потоке, `renew` — detached |
 | Тесты | `crates/hcl/tests/cli.rs`, `vault-server/tests/api_flow.rs` | setup → provider → secret → client add → join → validate → doctor; одноразовое погашение enroll-кода |
 

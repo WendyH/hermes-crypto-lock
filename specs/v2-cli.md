@@ -170,6 +170,7 @@ hcl status --json
 hcl token                  # JSON-строка для key_cmd
 hcl token opencode
 hcl secrets                # direct-секреты из RAM брокера
+hcl platform-secret NAME   # стартовый секрет, читается повторно до отзыва
 hcl secrets --renew        # новое одобрение после deny/истечения
 hcl renew                  # попросить новое одобрение
 hcl activity               # сигнал из плагина Hermes
@@ -223,6 +224,21 @@ broker:  running (pid 4242)
 Если direct-секретов нет — `{}`. Если grant отсутствует или истёк — код 5; deny — 6;
 unanswered — 7. `--renew` инициирует новое одобрение. Значения никогда не пишутся на диск
 и не попадают в логи.
+
+### Контракт `hcl platform-secret`
+
+Стартовый креденшел (токен бота и т.п.), который брокер держит всю жизнь лиза. В отличие от
+`hcl secrets` вызов не расходует значение, поэтому его можно повторять после рестарта
+гейтвея:
+
+```json
+{"v":1,"name":"TELEGRAM_BOT_TOKEN","value":"123456:AA..."}
+```
+
+Имя должно быть перечислено в `platform_secrets` клиентского `client.toml`; иначе брокер
+отвечает `platform_secret_not_allowed`, а если лиз не доставил это имя —
+`platform_secret_unavailable`. Истечение лиза чтению больше не мешает (bootstrap-класс
+живёт всю жизнь брокера); `revoked` — обнуляет значение и оно перестаёт отдаваться.
 
 ### `hcl write-hermes-config`
 

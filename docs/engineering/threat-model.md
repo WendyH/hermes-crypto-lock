@@ -31,6 +31,22 @@
 | 12 | Approval after the client gave up | `expires_at` plus `DELETE` on cancellation | If the client is killed with `SIGKILL`, the session lives until TTL (2 min) and never becomes `consumed` without `ack`. |
 | 13 | Phishing: a look-alike bot asks to approve | Dedicated bot for sensitive tenants; a stable bot name | Social engineering is not solved technically. |
 
+## Bootstrap secret cache
+
+`platform_secrets` (the Telegram bot token) are the only secrets the broker writes
+to disk, and only when `cache_platform_secrets` is on (default). The point is
+unattended recovery: after a reboot the card that restores access is delivered to
+Telegram, so the gateway must be able to start before any lease exists.
+
+- Windows: `CryptProtectData` (DPAPI) under the user's profile. Another account
+  cannot decrypt or forge the blob; the user's own malware could, as it could
+  read `client.toml` with the long-lived auth token.
+- POSIX: `0600` file in `$XDG_STATE_HOME/hcl` (no DPAPI equivalent). This is a
+  deliberate best-effort step, documented rather than hidden.
+- An explicit revoke clears both the in-memory maps and the file, so a decision
+  is not undone by the next restart.
+- The cache never holds provider keys or one-shot direct secrets.
+
 ## Invariants
 
 A violation of any of these is a defect, not a configuration choice.

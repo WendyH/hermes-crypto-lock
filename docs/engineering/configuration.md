@@ -43,10 +43,13 @@ models_source = "merge"                          # "upstream" | "catalog" | "mer
 providers = ["commandcode"]
 allow = ["203.0.113.20/32"]
 ip_binding = true
-session_ttl = "15m"                              # approval window, 30s..30m
+session_ttl = "30m"                              # approval window, 30s..30m
 lease_ttl = "8h"
 max_pending = 1
-renewal = "on_activity"
+renewal = "on_activity"                          # on_activity | manual | continuous
+chain_ttl = "7d"                                 # continuous: cap on one chain
+renewal_notice = "24h"                           # off | duration
+approval_reminder = "10m"                        # off | duration
 proxy_timeout = "10m"
 
 [clients.laptop-01]
@@ -55,9 +58,13 @@ allow = ["203.0.113.20/32"]
 enabled = true
 ```
 
-Defaults: `session_ttl = 15m`, `lease_ttl = 8h`, `max_pending = 1`,
-`renewal = "on_activity"`, `proxy_timeout = "10m"`. A client section inherits
-`[defaults]` and may override `allow`, `providers`, TTLs and `max_pending`.
+Defaults: `session_ttl = 30m`, `lease_ttl = 8h`, `max_pending = 1`,
+`renewal = "on_activity"`, `chain_ttl = 7d`, `renewal_notice = 24h`,
+`approval_reminder = 10m`, `proxy_timeout = "10m"`. A client section inherits
+`[defaults]` and may override `allow`, `providers`, TTLs, `max_pending` and the
+renewal keys. With `renewal = "continuous"` the server extends a live lease in
+place until `chain_ttl`; every renewal is still capped by a human-approved
+chain, and the approval card shows that horizon.
 
 `upstream` must not include `path_prefix`; the prefix is appended when the proxy
 builds the request. A provider's `secret` is the **name** of a vault secret, not

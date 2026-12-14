@@ -65,7 +65,7 @@ clients[1].proxy_routes.commandcode.models_source -> requires a model_catalog en
 ## Если карточка в Telegram не нажимается
 
 Лиз не выдаётся, пока человек не нажал кнопку, — так и задумано. Окно
-одобрения — `session_ttl` (по умолчанию 15 минут). Признаки:
+одобрения — `session_ttl` (по умолчанию 30 минут). Признаки:
 
 - `hcl status` → `lease: unavailable`, `detail: unanswered`;
 - в логе сервера `state":"withdrawn"` — окно закрылось без решения.

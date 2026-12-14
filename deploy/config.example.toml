@@ -38,10 +38,13 @@ models_source = "merge"                # upstream|catalog|merge
 providers = ["commandcode"]
 allow = ["203.0.113.20/32"]            # client egress CIDRs when ip_binding = true
 ip_binding = true
-session_ttl = "15m"                    # approval window
+session_ttl = "30m"                    # approval window
 lease_ttl = "8h"
 max_pending = 1
-renewal = "on_activity"
+renewal = "on_activity"                # on_activity|continuous
+chain_ttl = "7d"                       # cap on one continuous chain
+renewal_notice = "24h"                 # off|duration
+approval_reminder = "10m"              # off|duration, one reminder per card
 proxy_timeout = "10m"
 
 [limits]

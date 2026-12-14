@@ -126,6 +126,10 @@ fn fixture() -> Fixture {
     )
     .unwrap();
     let profile = ClientProfile {
+        renewal: hcl_config::RenewalMode::OnActivity,
+        chain_ttl_seconds: 604_800,
+        renewal_notice_seconds: 86_400,
+        approval_reminder_seconds: 600,
         client_id: client_id.clone(),
         description: Some("catalog".to_string()),
         auth_token_hash: TokenHash::from_bytes(hash_auth_token(&generate_auth_token())).format(),
@@ -208,6 +212,8 @@ fn fixture() -> Fixture {
             auto_renew: false,
             lease_check_seconds: 10,
             rearm_on_activity: true,
+            platform_secrets: Vec::new(),
+            cache_platform_secrets: true,
         }),
         log: LogConfig::default(),
     };
@@ -307,6 +313,8 @@ async fn start_broker(client: &ClientConfig, token: &str) -> Broker {
             auto_renew: false,
             lease_check: Duration::from_secs(10),
             rearm_on_activity: true,
+            platform_secrets: Vec::new(),
+            platform_cache: None,
         },
     ));
     state.start().await.unwrap();
@@ -328,7 +336,10 @@ fn insert_lease(fixture: &Fixture, token: &str) {
         approval_ref: ApprovalRef::generate(),
         peer_ip: "127.0.0.1".parse().unwrap(),
         bind_to_ip: true,
-        expires_at: Utc::now() + ChronoDuration::minutes(10),
+        expires_at: std::sync::Mutex::new(Utc::now() + ChronoDuration::minutes(10)),
+        chain_started_at: chrono::Utc::now(),
+        last_notice_at: std::sync::atomic::AtomicI64::new(0),
+        expiry_notified: std::sync::atomic::AtomicBool::new(false),
         revoked: AtomicBool::new(false),
         proxy_secrets: BTreeMap::from([
             (

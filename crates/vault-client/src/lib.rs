@@ -17,6 +17,8 @@ pub mod ipc;
 pub mod logging;
 pub mod output;
 #[allow(unsafe_code)]
+pub mod platform_cache;
+#[allow(unsafe_code)]
 pub mod proc;
 pub mod run;
 pub mod session;

@@ -21,6 +21,7 @@ pub async fn run(config: &ClientConfig, mode: Mode) -> Result<(), ClientError> {
         Mode::Broker => run_broker(config, || {}).await,
         Mode::Token { route } => print_token(config, &route).await,
         Mode::Secrets => print_secrets(config).await,
+        Mode::PlatformSecret { name } => print_platform_secret(config, &name).await,
         Mode::Activity => report_activity(config).await,
         Mode::Renew => renew_now(config).await,
     }
@@ -221,6 +222,23 @@ async fn print_secrets(config: &ClientConfig) -> Result<(), ClientError> {
     result
 }
 
+/// One platform secret (a startup credential). Unlike `--secrets` the broker
+/// keeps it, so the same call works after a gateway restart.
+async fn print_platform_secret(config: &ClientConfig, name: &str) -> Result<(), ClientError> {
+    let broker = broker_config(config)?;
+    let mut response: ipc::PlatformSecretResponse = call_broker(
+        &broker.socket,
+        &ipc::Request::PlatformSecret {
+            name: name.to_string(),
+        },
+        Duration::from_secs(5),
+    )
+    .await?;
+    let result = output::emit_serialized(&response);
+    response.value.zeroize();
+    result
+}
+
 /// Reports a new chat message to the broker. Prints the broker's decision so a
 /// human can see why the agent is (or is not) allowed to continue.
 async fn report_activity(config: &ClientConfig) -> Result<(), ClientError> {
@@ -238,7 +256,7 @@ async fn report_activity(config: &ClientConfig) -> Result<(), ClientError> {
 /// script or an operator can recover without restarting the broker.
 async fn renew_now(config: &ClientConfig) -> Result<(), ClientError> {
     let broker = broker_config(config)?;
-    let wait = Duration::from_millis(config.timeout_ms.saturating_add(30_000));
+    let wait = Duration::from_secs(2 * 3_600);
     let response: serde_json::Value =
         call_broker(&broker.socket, &ipc::Request::Renew, wait).await?;
     output::emit_serialized(&response)
@@ -294,6 +312,10 @@ fn broker_error(error: ipc::ErrorResponse) -> ClientError {
         ipc::ERROR_DENIED => ClientError::Denied,
         ipc::ERROR_UNANSWERED => ClientError::Unanswered,
         ipc::ERROR_ROUTE_NOT_ALLOWED => ClientError::Config(error.error.message),
+        ipc::ERROR_PLATFORM_SECRET_NOT_ALLOWED => ClientError::Config(error.error.message),
+        ipc::ERROR_PLATFORM_SECRET_UNAVAILABLE => {
+            ClientError::LeaseUnavailableReason(error.error.message)
+        }
         ipc::ERROR_VERSION_MISMATCH => ClientError::Ipc(error.error.message),
         _ => ClientError::Internal(error.error.message),
     }

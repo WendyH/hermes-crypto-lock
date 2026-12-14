@@ -71,6 +71,8 @@ pub enum GatewayError {
 struct MessageRecord {
     bot: Bot,
     chat_id: ChatId,
+    thread_id: Option<ThreadId>,
+    client_id: String,
     message_id: MessageId,
     base_text: String,
     has_proxy: bool,
@@ -414,14 +416,16 @@ async fn send_with_retry(
     chat_id: ChatId,
     thread_id: Option<ThreadId>,
     text: String,
-    keyboard: InlineKeyboardMarkup,
+    keyboard: Option<InlineKeyboardMarkup>,
 ) -> Result<Message, teloxide::RequestError> {
     let mut attempt = 0;
     loop {
         let mut request = bot
             .send_message(chat_id, text.clone())
-            .parse_mode(ParseMode::Html)
-            .reply_markup(keyboard.clone());
+            .parse_mode(ParseMode::Html);
+        if let Some(keyboard) = keyboard.clone() {
+            request = request.reply_markup(keyboard);
+        }
         if let Some(thread_id) = thread_id {
             request = request.message_thread_id(thread_id);
         }
@@ -494,6 +498,8 @@ impl ApprovalChannel for TelegramGateway {
                 direct_secret_count: request.direct_secret_count,
                 proxy_route_count: request.proxy_route_count,
                 lease_ttl_seconds: request.lease_ttl_seconds,
+                renewal_continuous: request.renewal_continuous,
+                chain_ttl_seconds: request.chain_ttl_seconds,
                 session_id: &session_encoded,
                 requested_at: request.requested_at,
                 expires_at: request.expires_at,
@@ -510,7 +516,7 @@ impl ApprovalChannel for TelegramGateway {
             ChatId(profile.telegram.chat_id()),
             thread_id,
             text.clone(),
-            approve_keyboard(&request.approval_ref, self.language()),
+            Some(approve_keyboard(&request.approval_ref, self.language())),
         )
         .await
         {
@@ -531,6 +537,8 @@ impl ApprovalChannel for TelegramGateway {
             MessageRecord {
                 bot,
                 chat_id: message.chat.id,
+                thread_id,
+                client_id: request.client_id.to_string(),
                 message_id: message.id,
                 base_text: text,
                 has_proxy: request.proxy_route_count > 0,
@@ -559,6 +567,49 @@ impl ApprovalChannel for TelegramGateway {
 
     async fn update(&self, handle: &ApprovalHandle, outcome: Outcome) -> Result<(), ChannelError> {
         self.apply_outcome(handle.approval_ref, outcome).await;
+        Ok(())
+    }
+
+    /// Informational only: a lease the server extended without a decision.
+    /// No buttons, no state change — the card that approved it still carries
+    /// the revoke button.
+    async fn renewed(&self, notice: approval::RenewalNotice) -> Result<(), ChannelError> {
+        let profile = self
+            .profile(&notice.client_id)
+            .ok_or(ChannelError::Unavailable)?;
+        let bot = self.bot_for(&profile.telegram)?;
+        let text = render::renewal_text(
+            &notice.client_id.to_string(),
+            notice.expires_at,
+            notice.chain_expires_at,
+            chrono::Utc::now().into(),
+            self.language(),
+        );
+        let thread_id = profile
+            .telegram
+            .thread_id()
+            .map(|id| ThreadId(MessageId(id)));
+        send_with_retry(
+            &bot,
+            ChatId(profile.telegram.chat_id()),
+            thread_id,
+            text,
+            None,
+        )
+        .await
+        .map_err(|err| map_send_error(&err))?;
+        Ok(())
+    }
+
+    /// One reminder for a pending card. The card itself is untouched.
+    async fn remind(&self, handle: &ApprovalHandle, minutes_left: u32) -> Result<(), ChannelError> {
+        let Some(record) = self.record(&handle.approval_ref) else {
+            return Ok(());
+        };
+        let text = render::reminder_text(&record.client_id, minutes_left, self.language());
+        send_with_retry(&record.bot, record.chat_id, record.thread_id, text, None)
+            .await
+            .map_err(|err| map_send_error(&err))?;
         Ok(())
     }
 }
@@ -800,6 +851,10 @@ mod tests {
             max_pending_sessions: 1,
             session_ttl_seconds: 120,
             lease_ttl_seconds: 600,
+            renewal: hcl_config::RenewalMode::OnActivity,
+            chain_ttl_seconds: 604_800,
+            renewal_notice_seconds: 86_400,
+            approval_reminder_seconds: 600,
             bind_lease_to_peer_ip: true,
             proxy_routes: Default::default(),
             model_catalog: None,

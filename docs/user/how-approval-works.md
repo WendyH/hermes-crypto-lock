@@ -33,9 +33,13 @@ secret value.
 
 ## Renewal
 
-A proxy lease has a fixed lifetime. Before it expires, the client may ask for a
-renewal; that is a **new** human decision, not an automatic extension. If you
-deny a renewal, the broker stops asking until a new session is started.
+A proxy lease has a fixed lifetime. What happens at its end depends on the
+stand's `renewal` mode. With `continuous` the server extends the same lease
+without a new card until the chain cap (`chain_ttl`, seven days by default);
+the card states that horizon explicitly. Once the chain ends, or if the stand
+uses `on_activity`, a renewal is a **new** human decision and the broker opens a
+fresh card. Denying a renewal stops the broker: it will not ask again until a
+new session is started.
 
 ## If nobody answers
 

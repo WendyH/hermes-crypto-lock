@@ -61,6 +61,10 @@ fn fixture() -> Fixture {
     let token = generate_auth_token();
     let auth_hash = TokenHash::from_bytes(hash_auth_token(&token)).format();
     let profile = ClientProfile {
+        renewal: hcl_config::RenewalMode::OnActivity,
+        chain_ttl_seconds: 604_800,
+        renewal_notice_seconds: 86_400,
+        approval_reminder_seconds: 600,
         client_id,
         description: Some("delivery".to_string()),
         auth_token_hash: auth_hash,

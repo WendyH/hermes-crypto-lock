@@ -36,6 +36,10 @@ pub const ERROR_VERSION_MISMATCH: &str = "ipc_version_mismatch";
 pub const ERROR_DENIED: &str = "denied";
 pub const ERROR_UNANSWERED: &str = "unanswered";
 pub const ERROR_INTERNAL: &str = "internal";
+/// The requested name is not listed in `platform_secrets` for this client.
+pub const ERROR_PLATFORM_SECRET_NOT_ALLOWED: &str = "platform_secret_not_allowed";
+/// The name is configured, but the current lease did not deliver it (yet).
+pub const ERROR_PLATFORM_SECRET_UNAVAILABLE: &str = "platform_secret_unavailable";
 
 // ---------------------------------------------------------------------------
 // Requests
@@ -56,6 +60,12 @@ pub enum Request {
     /// with its live lease. Metadata only — the generator projects it into the
     /// Hermes config and never writes a secret.
     Catalog,
+    /// A startup credential (a bot token) that stays readable for the whole
+    /// lease. Unlike `Secrets` this does not consume the value: a gateway
+    /// restart must not need a new approval just to read it again.
+    PlatformSecret {
+        name: String,
+    },
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -102,6 +112,22 @@ impl Request {
                 })
             }
             ("GET", "/secrets") if params.is_empty() => Ok(Self::Secrets),
+            ("GET", "/platform-secret") => {
+                let name = params.remove("name").ok_or(ProtocolError::Malformed)?;
+                let bytes = name.as_bytes();
+                let valid = !bytes.is_empty()
+                    && bytes.len() <= 64
+                    && (bytes[0].is_ascii_uppercase() || bytes[0] == b'_')
+                    && bytes
+                        .iter()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_');
+                if params.pop_first().is_some() || !valid {
+                    return Err(ProtocolError::Malformed);
+                }
+                Ok(Self::PlatformSecret {
+                    name: name.to_string(),
+                })
+            }
             ("GET", "/health") if params.is_empty() => Ok(Self::Health),
             ("GET", "/catalog") if params.is_empty() => Ok(Self::Catalog),
             ("POST", "/renew") if params.is_empty() => Ok(Self::Renew),
@@ -116,6 +142,9 @@ impl Request {
                 format!("GET /token?route={route}&v={IPC_VERSION}")
             }
             Self::Secrets => format!("GET /secrets?v={IPC_VERSION}"),
+            Self::PlatformSecret { name } => {
+                format!("GET /platform-secret?name={name}&v={IPC_VERSION}")
+            }
             Self::Health => format!("GET /health?v={IPC_VERSION}"),
             Self::Renew => format!("POST /renew?v={IPC_VERSION}"),
             Self::Activity => format!("POST /activity?v={IPC_VERSION}"),
@@ -127,6 +156,13 @@ impl Request {
 // ---------------------------------------------------------------------------
 // Responses
 // ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize)]
+pub struct PlatformSecretResponse {
+    pub v: u8,
+    pub name: String,
+    pub value: String,
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct TokenResponse {
@@ -519,6 +555,12 @@ mod tests {
             Request::parse("GET /catalog?v=1").unwrap(),
             Request::Catalog
         );
+        assert_eq!(
+            Request::parse("GET /platform-secret?name=TELEGRAM_BOT_TOKEN&v=1").unwrap(),
+            Request::PlatformSecret {
+                name: "TELEGRAM_BOT_TOKEN".to_string()
+            }
+        );
     }
 
     #[test]
@@ -552,6 +594,17 @@ mod tests {
             Request::parse("GET /secrets?v=1&v=1"),
             Err(ProtocolError::Malformed)
         );
+        // A platform secret is an environment-variable name, not free text:
+        // it reaches a query string and then a process environment.
+        for bad in [
+            "GET /platform-secret?name=&v=1",
+            "GET /platform-secret?name=lower&v=1",
+            "GET /platform-secret?name=A-B&v=1",
+            "GET /platform-secret?name=A&extra=1&v=1",
+            "GET /platform-secret?v=1",
+        ] {
+            assert_eq!(Request::parse(bad), Err(ProtocolError::Malformed), "{bad}");
+        }
     }
 
     #[test]
@@ -565,6 +618,9 @@ mod tests {
             Request::Renew,
             Request::Activity,
             Request::Catalog,
+            Request::PlatformSecret {
+                name: "TELEGRAM_BOT_TOKEN".to_string(),
+            },
         ] {
             assert_eq!(Request::parse(&request.to_line()).unwrap(), request);
         }

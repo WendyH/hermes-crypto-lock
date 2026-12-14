@@ -585,8 +585,10 @@ fn token_ensure_starts_a_broker_and_reports_a_real_reason() {
         renew_before_seconds: None,
         auto_renew: Some(false),
         rearm_on_activity: None,
+        cache_platform_secrets: None,
         log_level: Some("error".to_string()),
         log_file: None,
+        platform_secrets: Vec::new(),
     }
     .save(&config)
     .expect("write client.toml");

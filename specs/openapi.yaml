@@ -201,13 +201,17 @@ paths:
         Отдаёт только состояние лиза — без секретов и идентификаторов тенанта.
         On-host broker опрашивает эндпоинт, чтобы отзыв кнопкой в Telegram
         вступал в силу в течение `broker.lease_check_seconds`, а не по истечении лиза.
-        Известный, но отозванный или истёкший лиз получает `200 expired_or_revoked`;
-        `401` зарезервирован для неизвестного токена.
+        Известный лиз получает `200 active`, `200 revoked` (человек нажал
+        «Отозвать») или `200 expired_or_revoked` (истёк; запись живёт
+        tombstone'ом `lease_retention`, чтобы broker успел увидеть разницу).
+        `401` означает неизвестный токен, в том числе после рестарта сервера:
+        лизы живут только в памяти. Sticky «отозван» client ставит только по
+        `state: revoked`.
       security:
         - leaseBearerAuth: []
       responses:
         '200':
-          description: Лиз жив либо уже отозван/истёк
+          description: Лиз жив либо уже истёк
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
@@ -218,7 +222,51 @@ paths:
               schema:
                 $ref: '#/components/schemas/LeaseStatus'
         '401':
-          $ref: '#/components/responses/InvalidCredentials'
+          $ref: '#/components/responses/LeaseExpired'
+        '403':
+          $ref: '#/components/responses/ProxyForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/lease/renew:
+    post:
+      operationId: renewLease
+      summary: Продлить живой лиз без одобрения (continuous renewal)
+      description: |
+        Продлевает `expires_at` существующего лиза на месте: lease-токен,
+        прокси-секреты и `approval_ref` не меняются, новый конверт не
+        выпускается. Работает только когда профиль клиента имеет
+        `renewal = "continuous"` и непрерывная цепочка не исчерпала `chain_ttl`.
+        Отказ — обычный `200` с `renewed: false` и `reason`, потому что клиент в
+        любом случае откатывается на обычную карточку одобрения.
+        `min_remaining` — сколько секунд жизни нужно клиенту; если цепочка не
+        может их дать, продление не выдаётся (иначе следующий запрос пришёл бы
+        уже после смерти лиза).
+      security:
+        - leaseBearerAuth: []
+      parameters:
+        - name: min_remaining
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 86400
+            default: 600
+      responses:
+        '200':
+          description: Продлено либо мотивированно отказано
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeaseRenew'
+        '401':
+          $ref: '#/components/responses/LeaseExpired'
         '403':
           $ref: '#/components/responses/ProxyForbidden'
         '429':
@@ -609,11 +657,13 @@ components:
     LeaseStatus:
       oneOf:
         - $ref: '#/components/schemas/LeaseActive'
+        - $ref: '#/components/schemas/LeaseRevoked'
         - $ref: '#/components/schemas/LeaseExpiredOrRevoked'
       discriminator:
         propertyName: state
         mapping:
           active: '#/components/schemas/LeaseActive'
+          revoked: '#/components/schemas/LeaseRevoked'
           expired_or_revoked: '#/components/schemas/LeaseExpiredOrRevoked'
 
     LeaseActive:
@@ -628,6 +678,15 @@ components:
           type: string
           format: date-time
 
+    LeaseRevoked:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state:
+          type: string
+          const: revoked
+
     LeaseExpiredOrRevoked:
       type: object
       additionalProperties: false
@@ -636,6 +695,26 @@ components:
         state:
           type: string
           const: expired_or_revoked
+
+    LeaseRenew:
+      type: object
+      additionalProperties: false
+      required: [v, renewed]
+      properties:
+        v:
+          type: integer
+          const: 1
+        renewed:
+          type: boolean
+        expires_at:
+          type: string
+          format: date-time
+        chain_expires_at:
+          type: string
+          format: date-time
+        reason:
+          type: string
+          enum: [policy, chain_exhausted, expired, revoked]
 
     StatusPending:
       type: object

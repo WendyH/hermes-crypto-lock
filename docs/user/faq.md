@@ -24,8 +24,10 @@ session is started.
 For proxy secrets, the proxy rejects the token and the broker stops answering. A
 direct secret has no proxy TTL; a delivered value stays valid until the consuming
 process exits or the provider key is rotated. Revoking stops new deliveries but
-cannot recall a copy already handed out. A renewal is a new request that you
-approve or deny.
+cannot recall a copy already handed out. A renewal may be automatic (`continuous`): the
+server extends the lease until `chain_ttl` (seven days by default), and the
+card shows that horizon. After the chain ends, or with `on_activity`, a renewal
+is a new request that you approve or deny.
 
 **Can I revoke after approving?**
 Yes. The "Revoke access" button stays under the message for the lease lifetime.

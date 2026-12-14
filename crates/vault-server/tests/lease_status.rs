@@ -38,10 +38,18 @@ struct Harness {
 }
 
 fn harness() -> Harness {
+    harness_with(hcl_config::RenewalMode::OnActivity)
+}
+
+fn harness_with(renewal: hcl_config::RenewalMode) -> Harness {
     let dir = TempDir::new().unwrap();
     let client_id = ClientId::parse("hermes-status-test").unwrap();
     let token = generate_auth_token();
     let profile = ClientProfile {
+        renewal,
+        chain_ttl_seconds: 604_800,
+        renewal_notice_seconds: 86_400,
+        approval_reminder_seconds: 600,
         client_id: client_id.clone(),
         description: None,
         auth_token_hash: TokenHash::from_bytes(hash_auth_token(&token)).format(),
@@ -103,12 +111,25 @@ fn harness() -> Harness {
 }
 
 fn lease(harness: &Harness, token: &str, peer_ip: IpAddr, revoked: bool) -> Arc<LeaseRecord> {
+    lease_with_chain(harness, token, peer_ip, revoked, Utc::now())
+}
+
+fn lease_with_chain(
+    harness: &Harness,
+    token: &str,
+    peer_ip: IpAddr,
+    revoked: bool,
+    chain_started_at: chrono::DateTime<Utc>,
+) -> Arc<LeaseRecord> {
     Arc::new(LeaseRecord {
         client_id: harness.client_id.clone(),
         approval_ref: ApprovalRef::generate(),
         peer_ip,
         bind_to_ip: true,
-        expires_at: Utc::now() + Duration::minutes(10),
+        expires_at: std::sync::Mutex::new(Utc::now() + Duration::minutes(10)),
+        chain_started_at,
+        last_notice_at: std::sync::atomic::AtomicI64::new(0),
+        expiry_notified: std::sync::atomic::AtomicBool::new(false),
         revoked: AtomicBool::new(revoked),
         proxy_secrets: BTreeMap::from([(
             "OPENAI_API_KEY".to_string(),
@@ -143,7 +164,7 @@ async fn an_active_lease_reports_its_expiry() {
     let harness = harness();
     let token = generate_lease_token();
     let record = lease(&harness, &token, PEER.ip(), false);
-    let expires_at = record.expires_at;
+    let expires_at = record.expires_at();
     harness.state.leases.insert(record);
 
     let (status, body) = call(&harness, PEER, Some(&format!("Bearer {token}"))).await;
@@ -180,7 +201,7 @@ async fn the_lease_header_is_accepted_too() {
 }
 
 #[tokio::test]
-async fn a_revoked_lease_reports_expired_or_revoked() {
+async fn a_revoked_lease_reports_revoked_not_expired() {
     let harness = harness();
     let token = generate_lease_token();
     let record = lease(&harness, &token, PEER.ip(), false);
@@ -188,8 +209,49 @@ async fn a_revoked_lease_reports_expired_or_revoked() {
     harness.state.leases.insert(record);
 
     let (status, body) = call(&harness, PEER, Some(&format!("Bearer {token}"))).await;
+    // A revoke is a human decision, an expiry is a timeout: the broker only
+    // zeroizes its bootstrap secret for `revoked`.
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["state"], "revoked");
+}
+
+#[tokio::test]
+async fn an_expired_lease_stays_a_tombstone_not_an_unknown_token() {
+    let harness = harness_with(hcl_config::RenewalMode::Continuous);
+    let token = generate_lease_token();
+    // Expired a moment ago: the sweeper keeps the record so the broker can
+    // still tell "expired" from "revoked" / "unknown".
+    let record = lease(&harness, &token, PEER.ip(), false);
+    *record.expires_at.lock().unwrap() = Utc::now() - Duration::seconds(1);
+    harness.state.leases.insert(record.clone());
+
+    let (status, body) = call(&harness, PEER, Some(&format!("Bearer {token}"))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["state"], "expired_or_revoked");
+
+    // And a renewal says "expired", so the client opens a card instead of
+    // treating it as a revoke.
+    let (status, body) = renew(&harness, PEER, Some(format!("Bearer {token}")), 600).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["renewed"], false);
+    assert_eq!(body["reason"], "expired");
+}
+
+#[tokio::test]
+async fn a_chain_shorter_than_a_lease_is_refused() {
+    let harness = harness_with(hcl_config::RenewalMode::Continuous);
+    let token = generate_lease_token();
+    harness
+        .state
+        .leases
+        .insert(lease(&harness, &token, PEER.ip(), false));
+
+    // The default lease_ttl is 600 s in the fixture; asking for a day cannot
+    // produce a renewal that outlives the next request.
+    let (status, body) = renew(&harness, PEER, Some(format!("Bearer {token}")), 86_400).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["renewed"], false);
+    assert_eq!(body["reason"], "window_too_large");
 }
 
 #[tokio::test]
@@ -220,4 +282,93 @@ async fn an_unknown_token_is_401_without_tenant_details() {
 
     let (status, _) = call(&harness, PEER, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+async fn renew(
+    harness: &Harness,
+    peer: SocketAddr,
+    authorization: Option<String>,
+    min_remaining: u64,
+) -> (StatusCode, serde_json::Value) {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/lease/renew?min_remaining={min_remaining}"));
+    if let Some(value) = authorization {
+        builder = builder.header(header::AUTHORIZATION, value);
+    }
+    let mut request = builder.body(Body::empty()).unwrap();
+    request.extensions_mut().insert(ConnectInfo(peer));
+    let response = harness.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let json = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+#[tokio::test]
+async fn a_continuous_lease_is_extended_without_a_session() {
+    let harness = harness_with(hcl_config::RenewalMode::Continuous);
+    let token = generate_lease_token();
+    let record = lease(&harness, &token, PEER.ip(), false);
+    let before = record.expires_at();
+    harness.state.leases.insert(record.clone());
+
+    let (status, body) = renew(&harness, PEER, Some(format!("Bearer {token}")), 600).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["renewed"], true);
+    assert!(record.expires_at() > before, "expiry must move forward");
+    assert!(body["chain_expires_at"].is_string());
+    // The token and the proxy secrets are untouched: same record, same hash.
+    assert_eq!(record.token_hash, hash_lease_token(&token));
+}
+
+#[tokio::test]
+async fn an_on_activity_stand_refuses_silent_renewal() {
+    let harness = harness();
+    let token = generate_lease_token();
+    harness
+        .state
+        .leases
+        .insert(lease(&harness, &token, PEER.ip(), false));
+
+    let (status, body) = renew(&harness, PEER, Some(format!("Bearer {token}")), 600).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["renewed"], false);
+    assert_eq!(body["reason"], "policy");
+}
+
+#[tokio::test]
+async fn a_chain_that_cannot_outlive_the_window_is_not_renewed() {
+    let harness = harness_with(hcl_config::RenewalMode::Continuous);
+    let token = generate_lease_token();
+    // A chain that already ran out: no extension that would die immediately.
+    let record = lease_with_chain(
+        &harness,
+        &token,
+        PEER.ip(),
+        false,
+        Utc::now() - Duration::days(8),
+    );
+    harness.state.leases.insert(record);
+
+    let (status, body) = renew(&harness, PEER, Some(format!("Bearer {token}")), 600).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["renewed"], false);
+    assert_eq!(body["reason"], "chain_exhausted");
+}
+
+#[tokio::test]
+async fn a_revoked_lease_cannot_be_renewed() {
+    let harness = harness_with(hcl_config::RenewalMode::Continuous);
+    let token = generate_lease_token();
+    let record = lease(&harness, &token, PEER.ip(), false);
+    record.revoke();
+    harness.state.leases.insert(record);
+
+    let (status, body) = renew(&harness, PEER, Some(format!("Bearer {token}")), 600).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["renewed"], false);
+    assert_eq!(body["reason"], "revoked");
 }

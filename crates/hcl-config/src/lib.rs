@@ -175,6 +175,39 @@ impl TlsVersion {
     }
 }
 
+/// How a live lease may be continued past its own expiry.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RenewalMode {
+    /// Every lease needs a fresh card and a human decision.
+    #[default]
+    OnActivity,
+    /// The server extends a live lease without a card until the chain cap is
+    /// reached; a human is asked only when the chain breaks or runs out.
+    Continuous,
+}
+
+impl RenewalMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::OnActivity => "on_activity",
+            Self::Continuous => "continuous",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            // `manual` was the documented spelling before the mode became
+            // real; accept it instead of refusing to start the server.
+            "on_activity" | "manual" => Ok(Self::OnActivity),
+            "continuous" => Ok(Self::Continuous),
+            other => Err(format!(
+                "renewal: expected `on_activity`, `manual` or `continuous`, got `{other}`"
+            )),
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientProfile {
@@ -196,6 +229,20 @@ pub struct ClientProfile {
     pub session_ttl_seconds: u16,
     #[serde(default = "default_lease_ttl")]
     pub lease_ttl_seconds: u32,
+    /// `on_activity` (default) keeps a human in every lease; `continuous`
+    /// lets the server extend a live lease until `chain_ttl_seconds`.
+    #[serde(default)]
+    pub renewal: RenewalMode,
+    /// Hard cap on one uninterrupted chain of leases. `0` disables silent
+    /// renewal even under `renewal = "continuous"`.
+    #[serde(default = "default_chain_ttl")]
+    pub chain_ttl_seconds: u64,
+    /// Minimum gap between "extended automatically" notices. `0` = off.
+    #[serde(default = "default_renewal_notice")]
+    pub renewal_notice_seconds: u64,
+    /// How long before the approval deadline one reminder is sent. `0` = off.
+    #[serde(default = "default_approval_reminder")]
+    pub approval_reminder_seconds: u64,
     #[serde(default = "default_true")]
     pub bind_lease_to_peer_ip: bool,
     #[serde(default)]
@@ -221,6 +268,10 @@ impl fmt::Debug for ClientProfile {
             .field("max_pending_sessions", &self.max_pending_sessions)
             .field("session_ttl_seconds", &self.session_ttl_seconds)
             .field("lease_ttl_seconds", &self.lease_ttl_seconds)
+            .field("renewal", &self.renewal)
+            .field("chain_ttl_seconds", &self.chain_ttl_seconds)
+            .field("renewal_notice_seconds", &self.renewal_notice_seconds)
+            .field("approval_reminder_seconds", &self.approval_reminder_seconds)
             .field("bind_lease_to_peer_ip", &self.bind_lease_to_peer_ip)
             .field("proxy_routes", &self.proxy_routes)
             .field("model_catalog", &self.model_catalog)
@@ -609,6 +660,18 @@ pub struct BrokerConfig {
     /// own; with this off only a manual renewal or a restart asks again.
     #[serde(default = "default_true")]
     pub rearm_on_activity: bool,
+    /// Direct-secret names the broker keeps readable for the whole lease
+    /// instead of handing over once. Startup credentials (a bot token) must
+    /// survive a gateway restart without a new approval; everything not named
+    /// here keeps the one-shot delivery.
+    #[serde(default)]
+    pub platform_secrets: Vec<String>,
+    /// Keep the bootstrap secrets on disk so a restarted broker (host reboot,
+    /// binary upgrade) can serve them before it has a new lease. Without it the
+    /// gateway starts without a bot token and no one can approve the card.
+    /// Windows DPAPI protects the file; on POSIX it is `0600`.
+    #[serde(default = "default_true")]
+    pub cache_platform_secrets: bool,
 }
 
 impl fmt::Debug for BrokerConfig {
@@ -756,13 +819,22 @@ fn default_max_pending() -> u8 {
     1
 }
 fn default_session_ttl() -> u16 {
-    // The approval window. Long enough that a person who stepped away can still
-    // answer: at 2 minutes the card expired while the operator read it, and the
-    // next agent turn failed with `key_cmd exited 5` and no card in sight.
-    900
+    // The approval window: long enough that a person who stepped away can
+    // still answer. At five minutes the card expired overnight while the
+    // operator slept, and the lease died with it.
+    1800
 }
 fn default_lease_ttl() -> u32 {
     28_800
+}
+fn default_chain_ttl() -> u64 {
+    7 * 86_400
+}
+fn default_renewal_notice() -> u64 {
+    86_400
+}
+fn default_approval_reminder() -> u64 {
+    600
 }
 fn default_slash() -> String {
     "/".to_string()
@@ -870,6 +942,41 @@ impl ServerConfig {
                 errors.push(
                     format!("{prefix}.lease_ttl_seconds"),
                     "must be within 300..=86400",
+                );
+            }
+            // A chain shorter than a single lease would ask for a card before
+            // the first lease ever ends. `0` means "no silent renewal".
+            if profile.chain_ttl_seconds != 0
+                && !(3_600..=2_592_000).contains(&profile.chain_ttl_seconds)
+            {
+                errors.push(
+                    format!("{prefix}.chain_ttl_seconds"),
+                    "must be 0 or within 3600..=2592000",
+                );
+            }
+            if profile.renewal == RenewalMode::Continuous
+                && profile.chain_ttl_seconds != 0
+                && profile.chain_ttl_seconds < u64::from(profile.lease_ttl_seconds)
+            {
+                errors.push(
+                    format!("{prefix}.chain_ttl_seconds"),
+                    "must not be shorter than lease_ttl_seconds",
+                );
+            }
+            if profile.renewal_notice_seconds != 0
+                && !(60..=604_800).contains(&profile.renewal_notice_seconds)
+            {
+                errors.push(
+                    format!("{prefix}.renewal_notice_seconds"),
+                    "must be 0 or within 60..=604800",
+                );
+            }
+            if profile.approval_reminder_seconds != 0
+                && !(60..=86_400).contains(&profile.approval_reminder_seconds)
+            {
+                errors.push(
+                    format!("{prefix}.approval_reminder_seconds"),
+                    "must be 0 or within 60..=86400",
                 );
             }
             if profile.approver_ids.is_empty() {
@@ -1284,6 +1391,10 @@ mod tests {
             max_pending_sessions: 1,
             session_ttl_seconds: 120,
             lease_ttl_seconds: 28_800,
+            renewal: RenewalMode::OnActivity,
+            chain_ttl_seconds: 604_800,
+            renewal_notice_seconds: 86_400,
+            approval_reminder_seconds: 600,
             bind_lease_to_peer_ip: true,
             proxy_routes: BTreeMap::from([(
                 "openai".to_string(),

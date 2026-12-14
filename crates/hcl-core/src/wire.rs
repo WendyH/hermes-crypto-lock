@@ -125,7 +125,30 @@ pub enum LeaseStatusResponse {
         #[serde(with = "crate::timestamp::rfc3339_secs")]
         expires_at: DateTime<Utc>,
     },
+    /// A human (or a config reload) stopped this lease before its expiry. It
+    /// is a decision, not a timeout: the broker must not re-arm on chat
+    /// activity.
+    Revoked,
     ExpiredOrRevoked,
+}
+
+/// Response of `POST /api/v1/lease/renew`. A refusal is a normal `200` with
+/// `renewed: false` and a reason, because every reason ends the same way on
+/// the client: fall back to the approval card.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LeaseRenewResponse {
+    pub v: u8,
+    pub renewed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(with = "crate::timestamp::rfc3339_secs_opt")]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(with = "crate::timestamp::rfc3339_secs_opt")]
+    pub chain_expires_at: Option<DateTime<Utc>>,
+    /// `policy` (server keeps every lease human), `chain_exhausted`,
+    /// `expired`, `window_too_large`, `revoked`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl SessionStatusResponse {

@@ -70,11 +70,14 @@ methods = ["GET", "POST"]
 providers = ["opencode"]
 allow = "auto"                     # auto | ["cidr", ...]
 ip_binding = true
-session_ttl = "15m"
+session_ttl = "30m"                # approval window, 30s..30m
 lease_ttl = "8h"
 secrets_ttl = "8h"
 max_pending = 1
-renewal = "on_activity"            # on_activity | manual
+renewal = "on_activity"            # on_activity | manual | continuous
+chain_ttl = "7d"                   # continuous: cap on one chain
+renewal_notice = "24h"             # off | 1m..7d
+approval_reminder = "10m"          # off | 1m..24h
 proxy_timeout = "10m"
 
 [limits]
@@ -156,7 +159,10 @@ upstream, заголовок или секрет.
 | `session_ttl` | из `[defaults]` | Окно одобрения |
 | `lease_ttl` | из `[defaults]` | Срок жизни лиза |
 | `max_pending` | из `[defaults]` | Одновременных `pending` на клиента |
-| `renewal` | из `[defaults]` | `on_activity` или `manual` |
+| `renewal` | из `[defaults]` | `on_activity`/`manual` — карточка на каждый лиз; `continuous` — сервер продлевает цепочку до `chain_ttl` |
+| `chain_ttl` | `7d` | Потолок непрерывной цепочки, `1h..30d`; `0` выключает тихое продление |
+| `renewal_notice` | `24h` | Не чаще этого — уведомление о продлении; `off` выключает |
+| `approval_reminder` | `10m` | Одно напоминание до конца окна одобрения; `off` выключает |
 | `ip_binding` | из `[defaults]` | Привязка лиза к IP одобрения |
 | `token_hash` | при создании клиента | `blake3$...`; руками не редактируется |
 | `created` | при создании клиента | ISO-8601, информационно |
@@ -228,7 +234,21 @@ pin = "nmUnYj9gYcWo3rHMExGDc23flOF_-PZRvT4kG5wJdJA"
 клиента разрешено несколько провайдеров, `hcl join` пишет `provider = "opencode"` как
 значение по умолчанию; при одном провайдере поле не нужно.
 
-Ни `client_id`, ни сокет, ни таймауты, ни логи в файле нет. IPC-эндпоинт выводится:
+Необязательный список `platform_secrets` помечает direct-секреты, которые брокер держит
+доступными **всю жизнь процесса** — это стартовые креденшелы вроде токена бота. Такой
+секрет читается по IPC повторно (переживает рестарт гейтвея), не гейтится сроком лиза и
+не входит в одноразовый набор `hcl secrets`. Умирает он только на явном отзыве. С
+`cache_platform_secrets = true` (по умолчанию) те же значения кладутся в запечатанный
+файл (`%LOCALAPPDATA%\HCL\platform-secrets.bin`, DPAPI; на POSIX — `0600`), чтобы
+перезапуск брокера не оставлял станцию без канала одобрения:
+
+```toml
+platform_secrets = ["TELEGRAM_BOT_TOKEN"]
+```
+
+Имя — переменная окружения (`[A-Z_][A-Z0-9_]*`, до 64 символов, не более 16 имён).
+Всё, что не перечислено, по-прежнему выдаётся ровно один раз. Ни `client_id`, ни сокет,
+ни таймауты, ни логи в файле обязательными не являются; IPC-эндпоинт выводится:
 
 - Windows: `\\.\pipe\hcl-<username>`;
 - Linux: `$XDG_RUNTIME_DIR/hcl/broker.sock` (fallback `/run/user/<uid>/hcl/broker.sock`).
@@ -281,6 +301,11 @@ hcl server secret set --client hcl-win-prod-01 DB_PASS
 Vault создаётся лениво, запечатан парой `(master_key, ulid)`; другой клиент его не откроет.
 Доставка — существующим конвертом X25519 + HKDF + AES-256-GCM, только этому клиенту.
 Прокси-секреты в этот vault не попадают.
+
+Если имя перечислено в `platform_secrets` клиентского `client.toml`, брокер при одобрении
+откладывает его в отдельный набор: `GET /platform-secret?name=…` возвращает значение
+повторно, пока брокер жив, а `GET /secrets` его уже не содержит. Отзыв лиза закрывает
+доступ к обоим наборам и стирает кэш.
 
 ### Ротация
 

@@ -96,6 +96,10 @@ fn fixture_with_approval(
         models_source: Default::default(),
     };
     let profile = ClientProfile {
+        renewal: hcl_config::RenewalMode::OnActivity,
+        chain_ttl_seconds: 604_800,
+        renewal_notice_seconds: 86_400,
+        approval_reminder_seconds: 600,
         client_id: client_id.clone(),
         description: Some("test".to_string()),
         auth_token_hash: auth_hash,
@@ -388,7 +392,10 @@ async fn reload_disables_profile_and_revokes_leases() {
         approval_ref: ApprovalRef::generate(),
         peer_ip: IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9)),
         bind_to_ip: true,
-        expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+        expires_at: std::sync::Mutex::new(chrono::Utc::now() + chrono::Duration::minutes(10)),
+        chain_started_at: chrono::Utc::now(),
+        last_notice_at: std::sync::atomic::AtomicI64::new(0),
+        expiry_notified: std::sync::atomic::AtomicBool::new(false),
         revoked: AtomicBool::new(false),
         proxy_secrets: BTreeMap::from([(
             "OPENAI_API_KEY".to_string(),

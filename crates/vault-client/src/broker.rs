@@ -1,11 +1,14 @@
 //! Long-lived lease broker: holds the lease in RAM and answers local IPC.
 //!
-//! The broker never writes a secret or a token to disk, never logs their
-//! values, and keeps serving `--token` calls from memory so Hermes' 15-second
-//! `key_cmd` budget is never spent waiting on the network or a human.
+//! The broker never logs a secret or a token, and keeps serving `--token` calls
+//! from memory so Hermes' 15-second `key_cmd` budget is never spent waiting on
+//! the network or a human. The only secret that touches the disk is the
+//! bootstrap class (`platform_secrets`), sealed by DPAPI on Windows — see
+//! [`crate::platform_cache`] for why a restart needs it.
 
 use std::collections::BTreeMap;
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,7 +42,7 @@ const PHASE_UNANSWERED: u8 = 2;
 /// until a manual renewal or a restart.
 const PHASE_DENIED: u8 = 3;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct BrokerPolicy {
     pub renew_before: Duration,
     pub auto_renew: bool,
@@ -47,6 +50,11 @@ pub struct BrokerPolicy {
     /// Allow a new chat message to start one new approval after an unanswered
     /// request. Off: only a manual renewal or a restart asks again.
     pub rearm_on_activity: bool,
+    /// Direct-secret names kept readable for the whole lease (startup
+    /// credentials). Everything else is handed over once.
+    pub platform_secrets: Vec<String>,
+    /// Sealed file that keeps the bootstrap class across a broker restart.
+    pub platform_cache: Option<PathBuf>,
 }
 
 impl From<&BrokerConfig> for BrokerPolicy {
@@ -56,6 +64,13 @@ impl From<&BrokerConfig> for BrokerPolicy {
             auto_renew: config.auto_renew,
             lease_check: Duration::from_secs(config.lease_check_seconds),
             rearm_on_activity: config.rearm_on_activity,
+            platform_secrets: config.platform_secrets.clone(),
+            platform_cache: if config.cache_platform_secrets && !config.platform_secrets.is_empty()
+            {
+                crate::platform_cache::default_path()
+            } else {
+                None
+            },
         }
     }
 }
@@ -68,6 +83,17 @@ enum Trigger {
     Manual,
     Activity,
     Auto,
+}
+
+/// Result of the no-human renewal attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SilentRenewal {
+    /// The server extended the lease; no card.
+    Extended,
+    /// A human is needed: open the ordinary approval session.
+    NeedsHuman,
+    /// An explicit revoke: leave the agent stopped, do not ask again.
+    Stopped,
 }
 
 /// Outcome of a phase CAS.
@@ -145,6 +171,10 @@ pub struct BrokerState {
     policy: BrokerPolicy,
     lease: RwLock<Option<LeaseView>>,
     direct: Mutex<BTreeMap<String, String>>,
+    /// Startup credentials named in `platform_secrets`. They are installed with
+    /// every approval and never drained by `Secrets`, so a gateway restart can
+    /// read the same value while the lease is alive.
+    platform: Mutex<BTreeMap<String, String>>,
     renew: Mutex<()>,
     revoked: AtomicBool,
     expiring: AtomicBool,
@@ -165,12 +195,21 @@ impl BrokerState {
         api: Option<Arc<ApiClient>>,
         policy: BrokerPolicy,
     ) -> Self {
+        // A restarted broker has no lease yet; the bootstrap credential comes
+        // from the sealed cache so the gateway can start before a human
+        // approves the next card.
+        let platform = policy
+            .platform_cache
+            .as_deref()
+            .map(|path| crate::platform_cache::load(path, &policy.platform_secrets))
+            .unwrap_or_default();
         Self {
             source,
             api,
             policy,
             lease: RwLock::new(None),
             direct: Mutex::new(BTreeMap::new()),
+            platform: Mutex::new(platform),
             renew: Mutex::new(()),
             revoked: AtomicBool::new(false),
             expiring: AtomicBool::new(false),
@@ -242,7 +281,23 @@ impl BrokerState {
     }
 
     async fn install(&self, mut output: ClientOutput) {
-        let direct = std::mem::take(&mut output.secrets);
+        let mut direct = std::mem::take(&mut output.secrets);
+        let mut platform = BTreeMap::new();
+        for name in &self.policy.platform_secrets {
+            if let Some(value) = direct.remove(name) {
+                platform.insert(name.clone(), value);
+            }
+        }
+        if let Some(path) = &self.policy.platform_cache {
+            crate::platform_cache::store(path, &platform);
+        }
+        {
+            let mut previous = self.platform.lock().await;
+            for value in previous.values_mut() {
+                value.zeroize();
+            }
+            *previous = platform;
+        }
         {
             let mut previous = self.direct.lock().await;
             for value in previous.values_mut() {
@@ -270,6 +325,14 @@ impl BrokerState {
                 Ok(mut response) => {
                     let bytes = serde_json::to_vec(&response);
                     response.access_token.zeroize();
+                    bytes
+                }
+                Err(error) => serde_json::to_vec(&error),
+            },
+            Ok(ipc::Request::PlatformSecret { name }) => match self.platform_secret(&name).await {
+                Ok(mut response) => {
+                    let bytes = serde_json::to_vec(&response);
+                    response.value.zeroize();
                     bytes
                 }
                 Err(error) => serde_json::to_vec(&error),
@@ -378,11 +441,12 @@ impl BrokerState {
         };
         let now = Utc::now();
         if !has_lease {
-            self.mark_unavailable("token request without a lease").await;
+            self.mark_unavailable("token request without a lease", false)
+                .await;
             return Err(lease_state_error(self.revoked.load(Ordering::Acquire)));
         }
         if expires_at.map(|expires| now >= expires).unwrap_or(false) {
-            self.mark_unavailable("expired token request").await;
+            self.mark_unavailable("expired token request", false).await;
             return Err(lease_state_error(self.revoked.load(Ordering::Acquire)));
         }
         let Some(grant) = grant else {
@@ -423,7 +487,7 @@ impl BrokerState {
             }
         };
         if !has_lease || expired {
-            self.mark_unavailable("catalog request without an active lease")
+            self.mark_unavailable("catalog request without an active lease", false)
                 .await;
             return Err(lease_error());
         }
@@ -447,7 +511,7 @@ impl BrokerState {
                 catalog,
             }),
             Err(ClientError::LeaseUnavailable) => {
-                self.mark_unavailable("catalog request rejected the lease")
+                self.mark_unavailable("catalog request rejected the lease", true)
                     .await;
                 Err(lease_error())
             }
@@ -458,6 +522,43 @@ impl BrokerState {
                     "the model catalog could not be fetched",
                 ))
             }
+        }
+    }
+
+    /// One platform secret, repeatedly, for as long as this broker process
+    /// lives and the lease was not revoked. A bootstrap credential (the
+    /// Telegram bot token) must outlive the lease: it is the only way back
+    /// into the chat that can approve the next one. Expiry deliberately does
+    /// not gate it; `revoked` still does.
+    pub async fn platform_secret(
+        &self,
+        name: &str,
+    ) -> Result<ipc::PlatformSecretResponse, ipc::ErrorResponse> {
+        if self.revoked.load(Ordering::Acquire) {
+            return Err(lease_error());
+        }
+        if !self
+            .policy
+            .platform_secrets
+            .iter()
+            .any(|configured| configured == name)
+        {
+            return Err(ipc::ErrorResponse::new(
+                ipc::ERROR_PLATFORM_SECRET_NOT_ALLOWED,
+                "this name is not listed in platform_secrets for this client",
+            ));
+        }
+        let guard = self.platform.lock().await;
+        match guard.get(name) {
+            Some(value) => Ok(ipc::PlatformSecretResponse {
+                v: ipc::IPC_VERSION,
+                name: name.to_string(),
+                value: value.clone(),
+            }),
+            None => Err(ipc::ErrorResponse::new(
+                ipc::ERROR_PLATFORM_SECRET_UNAVAILABLE,
+                "the platform secret was not delivered with this lease",
+            )),
         }
     }
 
@@ -473,7 +574,7 @@ impl BrokerState {
             }
         };
         if !has_lease || expired {
-            self.mark_unavailable("secret request without an active lease")
+            self.mark_unavailable("secret request without an active lease", false)
                 .await;
             return Err(lease_error());
         }
@@ -557,12 +658,16 @@ impl BrokerState {
         if self.lease_is_usable().await {
             return ActivityResponse::new("active");
         }
+        if self.revoked.load(Ordering::Acquire) {
+            // An explicit revoke is not re-armed by chat messages.
+            return ActivityResponse::new("denied");
+        }
         match self.phase.load(Ordering::Acquire) {
             PHASE_PENDING => return ActivityResponse::new("pending"),
             PHASE_DENIED => return ActivityResponse::new("denied"),
             PHASE_ACTIVE => {
                 // The lease ran out and no poll has noticed yet.
-                self.mark_unavailable("activity with an expired lease")
+                self.mark_unavailable("activity with an expired lease", false)
                     .await;
             }
             _ => {}
@@ -601,19 +706,37 @@ impl BrokerState {
     /// Records that the lease is gone. Expiry is an unanswered approval, so a
     /// later chat message may ask again; an early revoke is an explicit human
     /// decision and stays sticky.
-    pub async fn mark_unavailable(&self, reason: &str) {
-        let expired = {
-            let lease = self.lease.read().await;
-            lease
-                .as_ref()
-                .map(|view| view.is_expired(Utc::now()))
-                .unwrap_or(true)
-        };
-        let target = if expired {
-            PHASE_UNANSWERED
-        } else {
+    ///
+    /// `explicit` separates the two: only a revoke may zeroize bootstrap
+    /// secrets, because an expired lease can be re-armed from the chat while a
+    /// revoked one cannot.
+    pub async fn mark_unavailable(&self, reason: &str, explicit: bool) {
+        let target = if explicit {
+            // A revoke is a decision and stays sticky.
             PHASE_DENIED
+        } else {
+            // Expiry, an unknown token after a restart, or a lease the server
+            // no longer has: all re-armable from the chat.
+            PHASE_UNANSWERED
         };
+        // Set before the phase CAS: a revoke that arrives after the phase
+        // already left `active` (an expiry nobody answered) must still kill
+        // the bootstrap secrets.
+        if explicit {
+            self.revoked.store(true, Ordering::Release);
+            for map in [&self.platform, &self.direct] {
+                let mut guard = map.lock().await;
+                for value in guard.values_mut() {
+                    value.zeroize();
+                }
+                guard.clear();
+            }
+            // A decision must survive a restart: the cache holds exactly what
+            // was just zeroized.
+            if let Some(path) = &self.policy.platform_cache {
+                crate::platform_cache::clear(path);
+            }
+        }
         if self
             .phase
             .compare_exchange(PHASE_ACTIVE, target, Ordering::AcqRel, Ordering::Acquire)
@@ -621,7 +744,6 @@ impl BrokerState {
         {
             return;
         }
-        self.revoked.store(true, Ordering::Release);
         if target == PHASE_DENIED {
             warn!(
                 reason,
@@ -747,18 +869,104 @@ impl BrokerState {
                         view.expires_at = Some(expires_at);
                     }
                 }
-                Ok(LeaseStatusResponse::ExpiredOrRevoked) => {
-                    self.mark_unavailable("the server reports the lease gone")
+                Ok(LeaseStatusResponse::Revoked) => {
+                    self.mark_unavailable("the server reports the lease revoked", true)
                         .await
                 }
-                // 401/403 is the server saying this lease is unknown/revoked.
+                Ok(LeaseStatusResponse::ExpiredOrRevoked) => {
+                    self.mark_unavailable("the server reports the lease gone", false)
+                        .await
+                }
+                // 401 now means "this token is unknown" — typically a server
+                // restart. It is not a human decision, so it must stay
+                // re-armable from the chat.
                 Err(ClientError::Auth(_)) => {
-                    self.mark_unavailable("the server rejected the lease token")
+                    self.mark_unavailable("the server does not know this lease", false)
                         .await
                 }
                 // An older server without the route answers 404: keep serving
                 // and let the expiry timer decide.
                 Err(err) => debug!(error = %err, "lease status poll failed"),
+            }
+        }
+    }
+
+    /// Ask the server to extend the live lease without a human.
+    async fn try_silent_renewal(&self) -> SilentRenewal {
+        let Some(api) = &self.api else {
+            return SilentRenewal::NeedsHuman;
+        };
+        let (token, expires_at) = {
+            let lease = self.lease.read().await;
+            match lease.as_ref() {
+                Some(view) => (
+                    view.proxies
+                        .values()
+                        .next()
+                        .map(|grant| grant.lease_token.clone()),
+                    view.expires_at,
+                ),
+                None => (None, None),
+            }
+        };
+        let (Some(token), Some(expires_at)) = (token, expires_at) else {
+            return SilentRenewal::NeedsHuman;
+        };
+        let now = Utc::now();
+        if now >= expires_at {
+            return SilentRenewal::NeedsHuman;
+        }
+        // What the client needs out of the extension: at least one full
+        // renewal window, otherwise the next request lands after the lease is
+        // already dead.
+        let window = self.policy.renew_before.as_secs().max(60);
+        match api.renew_lease(&token, window).await {
+            Ok(response) if response.reason.as_deref() == Some("revoked") => {
+                self.mark_unavailable("silent renewal refused: revoked", true)
+                    .await;
+                SilentRenewal::Stopped
+            }
+            Ok(response) if response.renewed => {
+                let Some(new_expiry) = response.expires_at else {
+                    warn!("the server renewed the lease without an expiry");
+                    return SilentRenewal::NeedsHuman;
+                };
+                // A "renewal" that buys less than the window is a no-op (the
+                // chain is about to end); treating it as success would spin
+                // this loop once per second until the lease died.
+                if new_expiry.signed_duration_since(now).num_seconds() < window as i64 {
+                    warn!(
+                        expires_at = %new_expiry,
+                        "the server granted less than the renewal window"
+                    );
+                    return SilentRenewal::NeedsHuman;
+                }
+                {
+                    let mut lease = self.lease.write().await;
+                    if let Some(view) = lease.as_mut() {
+                        view.expires_at = Some(new_expiry);
+                    }
+                }
+                self.expiring.store(false, Ordering::Release);
+                info!(
+                    expires_at = %new_expiry,
+                    chain_expires_at = ?response.chain_expires_at,
+                    "lease renewed without approval"
+                );
+                SilentRenewal::Extended
+            }
+            Ok(response) => {
+                debug!(reason = ?response.reason, "silent renewal refused");
+                SilentRenewal::NeedsHuman
+            }
+            Err(ClientError::Auth(_)) => {
+                // Unknown token: the card path below will open a fresh session.
+                debug!("silent renewal: the server does not know this lease");
+                SilentRenewal::NeedsHuman
+            }
+            Err(err) => {
+                debug!(error = %err, "silent renewal failed");
+                SilentRenewal::NeedsHuman
             }
         }
     }
@@ -791,6 +999,13 @@ impl BrokerState {
             if !self.policy.auto_renew {
                 continue;
             }
+            // Continuous renewal first: the server may extend the lease in
+            // place, which needs no card and no new envelope. Any refusal
+            // falls through to the approval path below.
+            match self.try_silent_renewal().await {
+                SilentRenewal::Extended | SilentRenewal::Stopped => continue,
+                SilentRenewal::NeedsHuman => {}
+            }
             if self.begin(Trigger::Auto) == Begin::Started {
                 let state = self.clone();
                 tokio::spawn(async move {
@@ -803,6 +1018,11 @@ impl BrokerState {
 
 impl Drop for BrokerState {
     fn drop(&mut self) {
+        if let Ok(mut platform) = self.platform.try_lock() {
+            for value in platform.values_mut() {
+                value.zeroize();
+            }
+        }
         if let Ok(mut direct) = self.direct.try_lock() {
             for value in direct.values_mut() {
                 value.zeroize();

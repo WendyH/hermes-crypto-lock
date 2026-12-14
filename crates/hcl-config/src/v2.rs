@@ -19,8 +19,8 @@ use url::Url;
 
 use crate::{
     BrokerConfig, CatalogModel, ClientConfig, ClientProfile, ClientTlsConfig, ConfigError,
-    LimitsConfig, LogConfig, ModelCatalog, ModelsSource, ServerConfig, SpkiPin, TelegramRouting,
-    TlsConfig, TlsVersion, UpstreamRoute,
+    LimitsConfig, LogConfig, ModelCatalog, ModelsSource, RenewalMode, ServerConfig, SpkiPin,
+    TelegramRouting, TlsConfig, TlsVersion, UpstreamRoute,
 };
 
 // ---------------------------------------------------------------------------
@@ -172,6 +172,16 @@ pub struct DefaultsSection {
     pub max_pending: u8,
     #[serde(default = "default_renewal")]
     pub renewal: String,
+    /// Hard cap on one uninterrupted chain of leases (`0` = no silent
+    /// renewal). Only meaningful with `renewal = "continuous"`.
+    #[serde(default = "default_chain_ttl")]
+    pub chain_ttl: String,
+    /// Minimum gap between "extended automatically" notices (`off` = none).
+    #[serde(default = "default_renewal_notice")]
+    pub renewal_notice: String,
+    /// One reminder this long before the approval deadline (`off` = none).
+    #[serde(default = "default_approval_reminder")]
+    pub approval_reminder: String,
     #[serde(default = "default_proxy_timeout")]
     pub proxy_timeout: String,
 }
@@ -187,6 +197,9 @@ impl Default for DefaultsSection {
             secrets_ttl: default_secrets(),
             max_pending: 1,
             renewal: default_renewal(),
+            chain_ttl: default_chain_ttl(),
+            renewal_notice: default_renewal_notice(),
+            approval_reminder: default_approval_reminder(),
             proxy_timeout: default_proxy_timeout(),
         }
     }
@@ -250,6 +263,12 @@ pub struct ClientSection {
     #[serde(default)]
     pub renewal: Option<String>,
     #[serde(default)]
+    pub chain_ttl: Option<String>,
+    #[serde(default)]
+    pub renewal_notice: Option<String>,
+    #[serde(default)]
+    pub approval_reminder: Option<String>,
+    #[serde(default)]
     pub ip_binding: Option<bool>,
     #[serde(default)]
     pub token_hash: Option<String>,
@@ -306,12 +325,21 @@ pub struct ClientFile {
     /// unanswered. Needs the Hermes plugin; default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rearm_on_activity: Option<bool>,
+    /// Keep `platform_secrets` in a sealed file so a broker restart (host
+    /// reboot, upgrade) serves them before the next approval. Default true;
+    /// set false to make every restart wait for a human.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_platform_secrets: Option<bool>,
     /// Log level for the broker (`error`, `warn`, `info`, `debug`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_level: Option<String>,
     /// Where the broker writes its log. Default: the OS cache directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_file: Option<String>,
+    /// Direct-secret names that stay readable for the whole lease (startup
+    /// credentials). Everything else is still handed over exactly once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platform_secrets: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -497,6 +525,26 @@ impl ServerFile {
                     .as_deref()
                     .unwrap_or(&self.defaults.lease_ttl),
             )?;
+            let renewal =
+                RenewalMode::parse(section.renewal.as_deref().unwrap_or(&self.defaults.renewal))?;
+            let chain_ttl = parse_seconds_or_off(
+                section
+                    .chain_ttl
+                    .as_deref()
+                    .unwrap_or(&self.defaults.chain_ttl),
+            )?;
+            let renewal_notice = parse_seconds_or_off(
+                section
+                    .renewal_notice
+                    .as_deref()
+                    .unwrap_or(&self.defaults.renewal_notice),
+            )?;
+            let approval_reminder = parse_seconds_or_off(
+                section
+                    .approval_reminder
+                    .as_deref()
+                    .unwrap_or(&self.defaults.approval_reminder),
+            )?;
 
             clients.push(ClientProfile {
                 client_id: client_id.clone(),
@@ -517,6 +565,10 @@ impl ServerFile {
                 max_pending_sessions: section.max_pending.unwrap_or(self.defaults.max_pending),
                 session_ttl_seconds: session_ttl.min(u16::MAX as u64) as u16,
                 lease_ttl_seconds: lease_ttl.min(u32::MAX as u64) as u32,
+                renewal,
+                chain_ttl_seconds: chain_ttl,
+                renewal_notice_seconds: renewal_notice,
+                approval_reminder_seconds: approval_reminder,
                 bind_lease_to_peer_ip: section.ip_binding.unwrap_or(self.defaults.ip_binding),
                 proxy_routes,
                 model_catalog: section.catalog.as_ref().map(CatalogSection::to_internal),
@@ -541,6 +593,34 @@ impl ServerFile {
             clients,
         })
     }
+}
+
+/// A platform secret must be an environment-variable name: the broker hands it
+/// to Hermes by that name, and a name with punctuation would be unaddressable
+/// from the IPC query string.
+fn validate_platform_secrets(names: &[String]) -> Result<(), String> {
+    if names.len() > 16 {
+        return Err("platform_secrets: at most 16 names".to_string());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for name in names {
+        let bytes = name.as_bytes();
+        let valid = !bytes.is_empty()
+            && bytes.len() <= 64
+            && (bytes[0].is_ascii_uppercase() || bytes[0] == b'_')
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_');
+        if !valid {
+            return Err(format!(
+                "platform_secrets: `{name}` is not an environment-variable name"
+            ));
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(format!("platform_secrets: `{name}` is listed twice"));
+        }
+    }
+    Ok(())
 }
 
 impl ClientFile {
@@ -581,6 +661,8 @@ impl ClientFile {
             Some(raw) if !raw.trim().is_empty() => PathBuf::from(raw.trim()),
             _ => default_socket(&client_id),
         };
+        let platform_secrets = self.platform_secrets.clone();
+        validate_platform_secrets(&platform_secrets)?;
         Ok(ClientConfig {
             server_url,
             client_id,
@@ -603,6 +685,8 @@ impl ClientFile {
                 auto_renew: self.auto_renew.unwrap_or(true),
                 lease_check_seconds: 10,
                 rearm_on_activity: self.rearm_on_activity.unwrap_or(true),
+                platform_secrets,
+                cache_platform_secrets: self.cache_platform_secrets.unwrap_or(true),
             }),
             log: LogConfig {
                 level: self.log_level.clone().unwrap_or_else(|| "warn".to_string()),
@@ -637,6 +721,16 @@ fn resolve_secret(raw: &str) -> Result<String, String> {
         std::env::var(name).map_err(|_| format!("environment variable {name} is not set"))
     } else {
         Ok(raw.to_string())
+    }
+}
+
+/// `off` is a first-class value for the optional timers: it means "do not
+/// send this message", not "invalid duration".
+pub fn parse_seconds_or_off(raw: &str) -> Result<u64, String> {
+    if raw.trim().eq_ignore_ascii_case("off") {
+        Ok(0)
+    } else {
+        parse_seconds(raw)
     }
 }
 
@@ -703,7 +797,10 @@ fn default_inspect_bytes() -> u64 {
     64 * 1024
 }
 fn default_session() -> String {
-    "15m".to_string()
+    // The approval window: long enough that a person who is asleep or away can
+    // still answer. The 5-minute default made a night card expire before
+    // anyone saw it, and the lease died with it.
+    "30m".to_string()
 }
 fn default_lease() -> String {
     "8h".to_string()
@@ -713,6 +810,15 @@ fn default_secrets() -> String {
 }
 fn default_renewal() -> String {
     "on_activity".to_string()
+}
+fn default_chain_ttl() -> String {
+    "7d".to_string()
+}
+fn default_renewal_notice() -> String {
+    "24h".to_string()
+}
+fn default_approval_reminder() -> String {
+    "10m".to_string()
 }
 fn default_proxy_timeout() -> String {
     "10m".to_string()
@@ -744,9 +850,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_approval_window_defaults_to_fifteen_minutes() {
-        // At two minutes the card expired while the operator read it.
-        assert_eq!(parse_seconds(&default_session()).unwrap(), 900);
+    fn the_approval_window_defaults_to_thirty_minutes() {
+        // At two minutes the card expired while the operator read it; at five
+        // it expired while the operator slept.
+        assert_eq!(parse_seconds(&default_session()).unwrap(), 1800);
+    }
+
+    #[test]
+    fn reliability_fields_default_and_validate() {
+        let mut file = sample();
+        let internal = file.to_internal().unwrap();
+        assert_eq!(internal.clients[0].renewal, RenewalMode::OnActivity);
+        assert_eq!(internal.clients[0].chain_ttl_seconds, 604_800);
+        assert_eq!(internal.clients[0].renewal_notice_seconds, 86_400);
+        assert_eq!(internal.clients[0].approval_reminder_seconds, 600);
+
+        // Explicit values survive, including `off`.
+        file.defaults.renewal = "continuous".to_string();
+        file.defaults.chain_ttl = "3d".to_string();
+        file.defaults.renewal_notice = "off".to_string();
+        let internal = file.to_internal().unwrap();
+        assert_eq!(internal.clients[0].renewal, RenewalMode::Continuous);
+        assert_eq!(internal.clients[0].chain_ttl_seconds, 259_200);
+        assert_eq!(internal.clients[0].renewal_notice_seconds, 0);
+
+        // A typo must fail loudly: an unknown policy silently falling back to
+        // `on_activity` would look like the feature never shipped.
+        let mut bad = sample();
+        bad.defaults.renewal = "sometimes".to_string();
+        assert!(bad.to_internal().unwrap_err().contains("renewal"));
+
+        // `manual` was the documented spelling for years; refusing it would
+        // stop a server that never used the key from starting after the update.
+        let mut legacy = sample();
+        legacy.defaults.renewal = "manual".to_string();
+        let internal = legacy.to_internal().unwrap();
+        assert_eq!(internal.clients[0].renewal, RenewalMode::OnActivity);
+    }
+
+    #[test]
+    fn a_chain_shorter_than_its_lease_is_rejected() {
+        // `sample()` resolves `env:HCL_TEST_BOT_TOKEN`; the other tests set it
+        // as a side effect, but a single-test run (and CI ordering) must not
+        // depend on that.
+        std::env::set_var("HCL_TEST_BOT_TOKEN", "123:abc");
+        let mut file = sample();
+        file.defaults.renewal = "continuous".to_string();
+        file.defaults.lease_ttl = "8h".to_string();
+        file.defaults.chain_ttl = "1h".to_string();
+        let internal = file.to_internal().unwrap();
+        let key = [7u8; 32];
+        let err = internal.validate(&key).unwrap_err();
+        assert!(
+            format!("{err}").contains("chain_ttl_seconds"),
+            "unexpected error: {err}"
+        );
     }
 
     fn sample() -> ServerFile {
@@ -1022,6 +1180,8 @@ mod socket_tests {
             renew_before_seconds: None,
             auto_renew: None,
             rearm_on_activity: None,
+            cache_platform_secrets: None,
+            platform_secrets: Vec::new(),
             log_level: None,
             log_file: None,
         }

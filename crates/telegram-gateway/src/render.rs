@@ -56,6 +56,9 @@ pub struct RequestView<'a> {
     pub direct_secret_count: u16,
     pub proxy_route_count: u16,
     pub lease_ttl_seconds: u32,
+    /// The lease renews itself until this moment without a new decision.
+    pub renewal_continuous: bool,
+    pub chain_ttl_seconds: u32,
     pub session_id: &'a str,
     pub requested_at: SystemTime,
     pub expires_at: SystemTime,
@@ -113,6 +116,21 @@ pub fn request_text(view: &RequestView<'_>, now: SystemTime, language: MessageLa
         texts.for_label(),
         texts.duration(view.lease_ttl_seconds)
     ));
+    // One Approve covers the whole continuous chain, not just one lease. The
+    // approver must see that horizon: otherwise the card says "8 hours" while
+    // the same decision lasts up to `chain_ttl`.
+    if view.renewal_continuous && view.chain_ttl_seconds > 0 {
+        let chain_end = view.requested_at + Duration::from_secs(u64::from(view.chain_ttl_seconds));
+        let chain_until = time_text(chain_end, now);
+        facts.push(match language {
+            MessageLanguage::En => {
+                format!("Renewal: automatic until {chain_until}, without asking again")
+            }
+            MessageLanguage::Ru => {
+                format!("Продление: автоматически до {chain_until}, без повторного подтверждения")
+            }
+        });
+    }
     // The window a human actually races: show it explicitly, with the time
     // left, so a card that is about to expire is obvious before it does.
     let deadline = time_text(view.expires_at, now);
@@ -212,6 +230,47 @@ pub fn retry_after(err: &teloxide::RequestError) -> Option<Duration> {
     }
 }
 
+/// Informational message for a lease the server extended on its own. It has
+/// no buttons: the decision was "keep the existing access", and the revoke
+/// button on the original card remains the way to stop it.
+pub fn renewal_text(
+    client_id: &str,
+    expires_at: SystemTime,
+    chain_expires_at: SystemTime,
+    now: SystemTime,
+    language: MessageLanguage,
+) -> String {
+    let client = sanitize(client_id, 64);
+    let until = time_text(expires_at, now);
+    let chain = time_text(chain_expires_at, now);
+    match language {
+        MessageLanguage::En => format!(
+            "Lease for <code>{client}</code> was extended automatically until {until}.\n\
+             The continuous chain ends at {chain}; after that a human will be asked again."
+        ),
+        MessageLanguage::Ru => format!(
+            "Лиз для <code>{client}</code> продлён автоматически до {until}.\n\
+             Непрерывная цепочка заканчивается {chain}; после этого снова спросят человека."
+        ),
+    }
+}
+
+/// One reminder for a card that is still pending. It repeats the deadline,
+/// not the decision: the card above stays valid and its buttons still work.
+pub fn reminder_text(client_id: &str, minutes_left: u32, language: MessageLanguage) -> String {
+    let client = sanitize(client_id, 64);
+    match language {
+        MessageLanguage::En => format!(
+            "Reminder: the access request for <code>{client}</code> above expires in \
+             {minutes_left} min. The buttons on it still work."
+        ),
+        MessageLanguage::Ru => format!(
+            "Напоминание: запрос доступа для <code>{client}</code> выше истекает через \
+             {minutes_left} мин. Кнопки на нём ещё работают."
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +291,8 @@ mod tests {
                 direct_secret_count: 1,
                 proxy_route_count: 2,
                 lease_ttl_seconds: 28_800,
+                renewal_continuous: false,
+                chain_ttl_seconds: 0,
                 session_id: "7f2a91c4deadbeef",
                 requested_at: now(),
                 expires_at: now() + Duration::from_secs(120),
@@ -264,6 +325,8 @@ mod tests {
                 direct_secret_count: 3,
                 proxy_route_count: 1,
                 lease_ttl_seconds: 600,
+                renewal_continuous: false,
+                chain_ttl_seconds: 0,
                 session_id: "7f2a91c4deadbeef",
                 requested_at: now(),
                 expires_at: now() + Duration::from_secs(120),
@@ -358,6 +421,8 @@ mod tests {
                 direct_secret_count: 0,
                 proxy_route_count: 2,
                 lease_ttl_seconds: 28_800,
+                renewal_continuous: false,
+                chain_ttl_seconds: 0,
                 session_id: "7f2a91c4deadbeef",
                 requested_at: now(),
                 expires_at: now() + Duration::from_secs(900),
@@ -384,6 +449,8 @@ mod tests {
                 direct_secret_count: 0,
                 proxy_route_count: 2,
                 lease_ttl_seconds: 28_800,
+                renewal_continuous: false,
+                chain_ttl_seconds: 0,
                 session_id: "7f2a91c4deadbeef",
                 requested_at: now(),
                 expires_at: now() + Duration::from_secs(120),
@@ -395,6 +462,39 @@ mod tests {
         assert!(!text.to_lowercase().contains("unknown"), "{text}");
         // The profile line would repeat the same value, so it is not printed.
         assert!(!text.contains("Client id"), "{text}");
+    }
+
+    /// One Approve covers the whole continuous chain: the card must say so.
+    #[test]
+    fn a_continuous_lease_card_shows_the_chain_horizon() {
+        let view = RequestView {
+            client_id: "hcl-laptop",
+            hostname: Some("DESKTOP-7Q2"),
+            platform: Some("windows"),
+            peer_ip: "203.0.113.14".parse().unwrap(),
+            direct_secret_count: 0,
+            proxy_route_count: 2,
+            lease_ttl_seconds: 28_800,
+            renewal_continuous: true,
+            chain_ttl_seconds: 7 * 86_400,
+            session_id: "7f2a91c4deadbeef",
+            requested_at: now(),
+            expires_at: now() + Duration::from_secs(1_800),
+        };
+        let ru = request_text(&view, now(), MessageLanguage::Ru);
+        assert!(ru.contains("Продление: автоматически до"), "{ru}");
+        assert!(ru.contains("без повторного подтверждения"), "{ru}");
+        let en = request_text(&view, now(), MessageLanguage::En);
+        assert!(en.contains("Renewal: automatic until"), "{en}");
+
+        // Without continuous renewal the line would be a lie.
+        let off = RequestView {
+            renewal_continuous: false,
+            chain_ttl_seconds: 0,
+            ..view
+        };
+        let text = request_text(&off, now(), MessageLanguage::Ru);
+        assert!(!text.contains("Продление:"), "{text}");
     }
 
     /// When the client id says more than the hostname, both are shown — that is
@@ -409,6 +509,8 @@ mod tests {
             direct_secret_count: 0,
             proxy_route_count: 2,
             lease_ttl_seconds: 28_800,
+            renewal_continuous: false,
+            chain_ttl_seconds: 0,
             session_id: "7f2a91c4deadbeef",
             requested_at: now(),
             expires_at: now() + Duration::from_secs(120),
@@ -439,6 +541,8 @@ mod tests {
             direct_secret_count: 0,
             proxy_route_count: 2,
             lease_ttl_seconds: 28_800,
+            renewal_continuous: false,
+            chain_ttl_seconds: 0,
             session_id: "7f2a91c4deadbeef",
             requested_at: now(),
             expires_at: now() + Duration::from_secs(120),

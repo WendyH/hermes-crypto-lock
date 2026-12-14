@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use approval::{ApprovalHandle, ApprovalRequest, WithdrawReason};
 use axum::extract::rejection::{JsonRejection, PathRejection};
-use axum::extract::{ConnectInfo, FromRequestParts, Path, Request, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
@@ -22,8 +22,8 @@ use hcl_core::crypto::{diffie_hellman_static, static_keypair, CryptoError};
 use hcl_core::ids::SessionId;
 use hcl_core::token::hash_lease_token;
 use hcl_core::wire::{
-    KdfParams, LeaseStatusResponse, SessionInitRequest, SessionInitResponse, SessionStatusResponse,
-    AEAD_AES_256_GCM, APPROVAL_TELEGRAM, KDF_HKDF_SHA256,
+    KdfParams, LeaseRenewResponse, LeaseStatusResponse, SessionInitRequest, SessionInitResponse,
+    SessionStatusResponse, AEAD_AES_256_GCM, APPROVAL_TELEGRAM, KDF_HKDF_SHA256,
 };
 use rand_core::{Rng, UnwrapErr};
 use secrecy::{ExposeSecret, SecretString};
@@ -54,6 +54,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/session/{session_id}/ack", post(ack_session))
         .route("/api/v1/session/{session_id}", delete(cancel_session))
         .route("/api/v1/lease/status", get(lease_status))
+        .route("/api/v1/lease/renew", post(renew_lease))
         .route("/api/v1/models", get(catalog_models))
         .route("/v2/enroll/join", post(crate::enroll::redeem))
         .route("/v2/enroll/start", post(crate::login::start))
@@ -97,13 +98,130 @@ async fn lease_status(
         .leases
         .get(&token_hash)
         .ok_or_else(|| ApiError::lease_expired(&ctx))?;
+    // A revoke is a decision, an expiry is a timeout, and an unknown token is
+    // a server restart: the broker treats the first as sticky, the other two
+    // as re-armable. Keep all three distinguishable.
+    if lease.is_revoked() {
+        return Ok(Json(LeaseStatusResponse::Revoked));
+    }
     match lease.check(Utc::now(), peer_ip) {
         LeaseCheck::Active => Ok(Json(LeaseStatusResponse::Active {
-            expires_at: lease.expires_at,
+            expires_at: lease.expires_at(),
         })),
         LeaseCheck::ExpiredOrRevoked => Ok(Json(LeaseStatusResponse::ExpiredOrRevoked)),
         LeaseCheck::IpMismatch => Err(ApiError::lease_ip_mismatch(&ctx)),
     }
+}
+
+/// Continuous renewal: extend a live lease in place, without an envelope and
+/// without a Telegram decision. The lease token and proxy secrets stay the
+/// same; only `expires_at` moves. All refusals are `200 renewed:false` so the
+/// client can fall back to the ordinary approval card.
+#[derive(serde::Deserialize)]
+struct RenewQuery {
+    /// How much life the client needs out of the extension. Parsed leniently:
+    /// a typo must not answer a plain-text 400 where the client expects JSON.
+    #[serde(default)]
+    min_remaining: Option<String>,
+}
+
+async fn renew_lease(
+    State(state): State<Arc<AppState>>,
+    ClientIp(peer_ip): ClientIp,
+    ctx: RequestContext,
+    headers: HeaderMap,
+    Query(query): Query<RenewQuery>,
+) -> Result<Json<LeaseRenewResponse>, ApiError> {
+    let refused = |reason: &str| LeaseRenewResponse {
+        v: 1,
+        renewed: false,
+        expires_at: None,
+        chain_expires_at: None,
+        reason: Some(reason.to_string()),
+    };
+    let token = crate::proxy::lease_token(&headers).ok_or_else(|| ApiError::lease_expired(&ctx))?;
+    let token_hash = hash_lease_token(&token);
+    state
+        .limiters
+        .proxy_per_lease
+        .check(&hcl_core::base64url::encode(&token_hash))
+        .map_err(|retry| ApiError::rate_limited(&ctx, retry))?;
+    let lease = state
+        .leases
+        .get(&token_hash)
+        .ok_or_else(|| ApiError::lease_expired(&ctx))?;
+    let now = Utc::now();
+    if lease.is_revoked() {
+        return Ok(Json(refused("revoked")));
+    }
+    match lease.check(now, peer_ip) {
+        LeaseCheck::IpMismatch => return Err(ApiError::lease_ip_mismatch(&ctx)),
+        LeaseCheck::ExpiredOrRevoked => {
+            return Ok(Json(refused("expired")));
+        }
+        LeaseCheck::Active => {}
+    }
+    let entry = state
+        .registry
+        .load()
+        .entries()
+        .find(|entry| entry.config.client_id == lease.client_id)
+        .cloned()
+        .ok_or_else(|| ApiError::lease_expired(&ctx))?;
+    let profile = &entry.config;
+    if profile.renewal != hcl_config::RenewalMode::Continuous || profile.chain_ttl_seconds == 0 {
+        return Ok(Json(refused("policy")));
+    }
+    let chain_end = lease.chain_expires_at(profile.chain_ttl_seconds);
+    let need = query
+        .min_remaining
+        .as_deref()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .unwrap_or(600)
+        .min(86_400) as i64;
+    // An extension shorter than the client's own renewal window would land the
+    // next request after the lease is already dead. Refuse instead of granting
+    // a renewal that cannot be used.
+    if need > i64::from(profile.lease_ttl_seconds) {
+        // Not `policy`: the client asked for a window longer than any lease the
+        // server can grant, and "policy" reads as "this stand keeps leases
+        // human". The client treats both as "ask a human".
+        return Ok(Json(refused("window_too_large")));
+    }
+    if chain_end.signed_duration_since(now).num_seconds() < need {
+        return Ok(Json(refused("chain_exhausted")));
+    }
+    let target =
+        (now + ChronoDuration::seconds(i64::from(profile.lease_ttl_seconds))).min(chain_end);
+    let expires_at = lease.extend(target);
+    if lease.notice_due(now, profile.renewal_notice_seconds) {
+        if let Some(channel) = state.approval() {
+            lease.mark_notice(now);
+            let notice = approval::RenewalNotice {
+                client_id: lease.client_id.clone(),
+                expires_at: expires_at.into(),
+                chain_expires_at: chain_end.into(),
+            };
+            tokio::spawn(async move {
+                if let Err(err) = channel.renewed(notice).await {
+                    warn!(?err, "telegram renewal notice failed");
+                }
+            });
+        }
+    }
+    info!(
+        client_id = %lease.client_id,
+        %expires_at,
+        %chain_end,
+        "lease renewed without approval"
+    );
+    Ok(Json(LeaseRenewResponse {
+        v: 1,
+        renewed: true,
+        expires_at: Some(expires_at),
+        chain_expires_at: Some(chain_end),
+        reason: None,
+    }))
 }
 
 /// The client's model catalog, for a host that projects it into its own
@@ -417,6 +535,8 @@ async fn init_session(
         lease_ttl_seconds: profile.lease_ttl_seconds,
         bind_lease_to_ip: profile.bind_lease_to_peer_ip,
         delivery_error: None,
+        reminded_at: None,
+        reminder_retry_at: None,
         lease: None,
         build_gate: Arc::new(AsyncMutex::new(())),
     };
@@ -439,6 +559,9 @@ async fn init_session(
         direct_secret_count: vault_header.direct_count,
         proxy_route_count: vault_header.proxy_count,
         lease_ttl_seconds: profile.lease_ttl_seconds,
+        renewal_continuous: profile.renewal == hcl_config::RenewalMode::Continuous
+            && profile.chain_ttl_seconds > 0,
+        chain_ttl_seconds: profile.chain_ttl_seconds.min(u64::from(u32::MAX)) as u32,
         requested_at: now.into(),
         expires_at: expires_at.into(),
     };

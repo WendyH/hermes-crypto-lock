@@ -329,6 +329,10 @@ mod tests {
             ],
         };
         let config = ClientProfile {
+            renewal: hcl_config::RenewalMode::OnActivity,
+            chain_ttl_seconds: 604_800,
+            renewal_notice_seconds: 86_400,
+            approval_reminder_seconds: 600,
             client_id: ClientId::parse("hermes-win-prod-01").unwrap(),
             description: None,
             auth_token_hash: "blake3$00".to_string(),

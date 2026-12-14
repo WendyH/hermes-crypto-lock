@@ -30,10 +30,13 @@ pub async fn acquire(
     timeout_ms: u64,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Result<Acquired, ClientError> {
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let keypair = crypto::ClientKeypair::generate();
     info!(client = %client_id, "requesting a session");
     let init = init_with_retry(api, &keypair, shutdown).await?;
+    // The server owns the approval window: waiting only `timeout_ms` (20 min)
+    // while the card lives `session_ttl` (30 min) cancelled the session and
+    // withdrew the card at the exact moment the reminder fired.
+    let deadline = approval_deadline(init.expires_at, timeout_ms);
     if Instant::now() >= deadline {
         let _ = api.delete(&init.session_id.encode()).await;
         return Err(ClientError::Timeout(
@@ -91,6 +94,19 @@ async fn init_with_retry(
 }
 
 const RETRY_LIMIT: u32 = 3;
+
+/// When to stop waiting for a decision, derived from the server's
+/// `expires_at` rather than the coarse `timeout_ms`. A client that gives up
+/// early deletes the session, which withdraws the card: the approver then
+/// presses a dead message.
+fn approval_deadline(expires_at: chrono::DateTime<chrono::Utc>, _timeout_ms: u64) -> Instant {
+    let remaining = expires_at
+        .signed_duration_since(chrono::Utc::now())
+        .num_milliseconds();
+    // A wrong local clock must not turn into "wait forever" or "give up now".
+    let millis = remaining.clamp(60_000, 86_400_000) as u64;
+    Instant::now() + Duration::from_millis(millis) + Duration::from_secs(10)
+}
 
 fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(1 << attempt.min(4))

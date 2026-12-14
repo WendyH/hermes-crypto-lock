@@ -32,6 +32,8 @@ fn client_file_round_trips_the_socket() {
         renew_before_seconds: None,
         auto_renew: None,
         rearm_on_activity: None,
+        cache_platform_secrets: None,
+        platform_secrets: Vec::new(),
         log_level: None,
         log_file: None,
     }

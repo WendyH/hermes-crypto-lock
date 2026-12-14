@@ -262,6 +262,9 @@ pub async fn start(
         direct_secret_count: 0,
         proxy_route_count: profile.config.proxy_routes.len() as u16,
         lease_ttl_seconds: profile.config.lease_ttl_seconds,
+        // Device login is one approval for one login, not a lease chain.
+        renewal_continuous: false,
+        chain_ttl_seconds: 0,
         requested_at: now.into(),
         expires_at: expires_at.into(),
     };

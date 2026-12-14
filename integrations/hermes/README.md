@@ -14,6 +14,11 @@ fail-open: the turn proceeds exactly as before the hook existed.
 `secrets_hcl.py` is a **diagnostic CLI**, not the plugin. Do not copy it into
 `plugins/` and call it a plugin.
 
+Startup credentials can be marked in `secrets.hcl.platform` (or in the client's
+`platform_secrets`): the plugin reads them with `GET /platform-secret`, and the
+broker keeps them for the whole lease, so a gateway restart does not need a new
+approval.
+
 Proxy secrets are not read by the plugin: providers call
 `/proxy/{route}/...` and obtain a lease through `key_cmd`
 (`vault-client --token --route <name>`).

@@ -190,6 +190,27 @@ def fetch(
     return {str(key): str(value) for key, value in secrets.items()}
 
 
+def platform_secret(
+    name: str,
+    config: Optional[Mapping[str, Any]] = None,
+    socket_path: Optional[str] = None,
+) -> str:
+    """One startup credential that the broker keeps for the whole lease.
+
+    Unlike :func:`fetch`, this does not consume the value: a gateway restart
+    reads the same secret again while the lease is alive.
+    """
+    path = resolve_socket(config, socket_path)
+    response = request(path, f"GET /platform-secret?name={name}&v={IPC_VERSION}")
+    if "error" in response:
+        error = response["error"] if isinstance(response["error"], dict) else {}
+        raise BrokerRejected(str(error.get("code", "unknown")))
+    value = response.get("value")
+    if not isinstance(value, str):
+        raise ProtocolError("broker returned no platform secret value")
+    return value
+
+
 def activity(
     config: Optional[Mapping[str, Any]] = None,
     socket_path: Optional[str] = None,

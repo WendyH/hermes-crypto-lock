@@ -26,6 +26,8 @@ fn policy() -> BrokerPolicy {
         auto_renew: false,
         lease_check: Duration::from_secs(10),
         rearm_on_activity: true,
+        platform_secrets: Vec::new(),
+        platform_cache: None,
     }
 }
 
@@ -143,9 +145,13 @@ async fn harness(outputs: Vec<ClientOutput>) -> Harness {
 }
 
 async fn harness_with(source: Box<dyn SessionSource>) -> Harness {
+    harness_with_policy(source, policy()).await
+}
+
+async fn harness_with_policy(source: Box<dyn SessionSource>, policy: BrokerPolicy) -> Harness {
     let dir = TempDir::new().unwrap();
     let socket = socket_path(&dir);
-    let state = Arc::new(BrokerState::new(source, None, policy()));
+    let state = Arc::new(BrokerState::new(source, None, policy));
     state.start().await.unwrap();
     let mut listener = ipc::Listener::bind(&socket).await.unwrap();
     let (shutdown, receiver) = watch::channel(false);
@@ -249,6 +255,126 @@ async fn secrets_are_handed_out_exactly_once() {
 }
 
 #[tokio::test]
+async fn platform_secrets_stay_readable_for_the_whole_lease() {
+    let mut custom = policy();
+    custom.platform_secrets = vec!["TELEGRAM_BOT_TOKEN".to_string()];
+    let output = ClientOutput {
+        lease_expires_at: None,
+        proxies: BTreeMap::new(),
+        secrets: BTreeMap::from([
+            ("LOCAL_DB_PASS".to_string(), "s3cret".to_string()),
+            (
+                "TELEGRAM_BOT_TOKEN".to_string(),
+                "123:bot-token".to_string(),
+            ),
+        ]),
+    };
+    let harness = harness_with_policy(Box::new(StubSource::new(vec![output])), custom).await;
+
+    for _ in 0..3 {
+        let answer = request(&harness, "GET /platform-secret?name=TELEGRAM_BOT_TOKEN&v=1").await;
+        assert_eq!(answer["v"], 1);
+        assert_eq!(answer["name"], "TELEGRAM_BOT_TOKEN");
+        assert_eq!(answer["value"], "123:bot-token");
+    }
+
+    // The startup credential is not part of the one-shot set any more.
+    let secrets = request(&harness, "GET /secrets?v=1").await;
+    assert_eq!(secrets["secrets"]["LOCAL_DB_PASS"], "s3cret");
+    assert!(secrets["secrets"].get("TELEGRAM_BOT_TOKEN").is_none());
+    let again = request(&harness, "GET /secrets?v=1").await;
+    assert_eq!(again["secrets"], serde_json::json!({}));
+
+    // Only names the profile lists are readable this way.
+    let other = request(&harness, "GET /platform-secret?name=LOCAL_DB_PASS&v=1").await;
+    assert_eq!(other["error"]["code"], "platform_secret_not_allowed");
+    assert!(!other.to_string().contains("s3cret"));
+
+    // Listed but absent from this lease: a distinct code, not a silent empty
+    // value — the caller must know the difference between "not allowed" and
+    // "the server did not send it".
+    let mut custom = policy();
+    custom.platform_secrets = vec!["MISSING_NAME".to_string()];
+    let harness = harness_with_policy(
+        Box::new(StubSource::new(vec![ClientOutput {
+            lease_expires_at: None,
+            proxies: BTreeMap::new(),
+            secrets: BTreeMap::from([("LOCAL_DB_PASS".to_string(), "s3cret".to_string())]),
+        }])),
+        custom,
+    )
+    .await;
+    let missing = request(&harness, "GET /platform-secret?name=MISSING_NAME&v=1").await;
+    assert_eq!(missing["error"]["code"], "platform_secret_unavailable");
+}
+
+#[tokio::test]
+async fn platform_secrets_outlive_the_lease_but_not_a_revoke() {
+    let mut custom = policy();
+    custom.platform_secrets = vec!["TELEGRAM_BOT_TOKEN".to_string()];
+    // The lease is already over: the bootstrap credential must still be served,
+    // otherwise the bot token is gone exactly when it is needed to approve the
+    // next lease.
+    let expired = ClientOutput {
+        lease_expires_at: Some(Utc::now() - ChronoDuration::seconds(1)),
+        proxies: BTreeMap::from([(
+            "openai".to_string(),
+            ProxyLease {
+                base_url: "https://vault.example.com:8443/proxy/openai/v1".to_string(),
+                lease_token: "hcl_lease_test".to_string(),
+            },
+        )]),
+        secrets: BTreeMap::from([(
+            "TELEGRAM_BOT_TOKEN".to_string(),
+            "123:bot-token".to_string(),
+        )]),
+    };
+    let harness =
+        harness_with_policy(Box::new(StubSource::new(vec![expired])), custom.clone()).await;
+    assert_eq!(
+        request(&harness, "GET /platform-secret?name=TELEGRAM_BOT_TOKEN&v=1").await["value"],
+        "123:bot-token"
+    );
+    // One-shot secrets stay lease-bound: only the bootstrap class ignores time.
+    let secrets = request(&harness, "GET /secrets?v=1").await;
+    assert_eq!(secrets["ok"], false);
+
+    // An expiry (or a server restart, reported as an unknown token) must not
+    // be treated as a revoke: that was the incident where the bot token died
+    // together with the lease.
+    harness
+        .state
+        .mark_unavailable("the lease expired", false)
+        .await;
+    assert_eq!(
+        request(&harness, "GET /platform-secret?name=TELEGRAM_BOT_TOKEN&v=1").await["value"],
+        "123:bot-token"
+    );
+
+    // An explicit revoke is a human decision and still kills the value.
+    let live = ClientOutput {
+        lease_expires_at: Some(Utc::now() + ChronoDuration::minutes(10)),
+        proxies: BTreeMap::new(),
+        secrets: BTreeMap::from([(
+            "TELEGRAM_BOT_TOKEN".to_string(),
+            "123:bot-token".to_string(),
+        )]),
+    };
+    let harness = harness_with_policy(Box::new(StubSource::new(vec![live])), custom).await;
+    assert_eq!(
+        request(&harness, "GET /platform-secret?name=TELEGRAM_BOT_TOKEN&v=1").await["value"],
+        "123:bot-token"
+    );
+    harness
+        .state
+        .mark_unavailable("revoked in the test", true)
+        .await;
+    let answer = request(&harness, "GET /platform-secret?name=TELEGRAM_BOT_TOKEN&v=1").await;
+    assert_eq!(answer["ok"], false);
+    assert!(is_lease_code(&answer["error"]["code"]));
+}
+
+#[tokio::test]
 async fn health_reports_routes_and_expiry_but_no_values() {
     let harness = harness(vec![payload(
         "hcl_lease_test",
@@ -291,7 +417,10 @@ async fn a_revoked_lease_stops_issuing_tokens() {
     )])
     .await;
 
-    harness.state.mark_unavailable("revoked in the test").await;
+    harness
+        .state
+        .mark_unavailable("revoked in the test", true)
+        .await;
     let token = request(&harness, "GET /token?route=openai&v=1").await;
     assert!(is_lease_code(&token["error"]["code"]));
     let health = request(&harness, "GET /health?v=1").await;
@@ -333,7 +462,10 @@ async fn an_early_revoke_is_sticky_even_on_chat_activity() {
 
     // Revoked while the lease timestamp is still in the future: this is a human
     // decision, not an unanswered request.
-    harness.state.mark_unavailable("revoked in the test").await;
+    harness
+        .state
+        .mark_unavailable("revoked in the test", true)
+        .await;
     assert_eq!(
         request(&harness, "POST /activity?v=1").await["state"],
         "denied"
@@ -685,7 +817,10 @@ async fn the_token_mode_exits_five_when_the_lease_is_gone() {
         ChronoDuration::minutes(10),
     )])
     .await;
-    harness.state.mark_unavailable("revoked in the test").await;
+    harness
+        .state
+        .mark_unavailable("revoked in the test", true)
+        .await;
     let dir = TempDir::new().unwrap();
     let config = client_config(dir.path(), &harness.socket);
 
@@ -863,7 +998,10 @@ async fn a_revoked_broker_stops_handing_out_direct_secrets() {
         ChronoDuration::minutes(10),
     )])
     .await;
-    harness.state.mark_unavailable("revoked in the test").await;
+    harness
+        .state
+        .mark_unavailable("revoked in the test", true)
+        .await;
 
     let response = request(&harness, "GET /secrets?v=1").await;
     assert!(is_lease_code(&response["error"]["code"]));

@@ -52,6 +52,11 @@ enum Command {
     WriteHermesConfig(client::WriteHermesConfigArgs),
     /// Print direct secrets once.
     Secrets,
+    /// Print a startup credential the broker keeps for the whole lease.
+    PlatformSecret {
+        /// Environment-variable name, e.g. TELEGRAM_BOT_TOKEN.
+        name: String,
+    },
     /// Ask for a new approval now.
     Renew,
     /// Report chat activity to the broker.
@@ -88,6 +93,7 @@ fn run(cli: Cli) -> util::Result<i32> {
         Command::Token(args) => client::token(cli.config, args),
         Command::WriteHermesConfig(args) => client::write_hermes_config(cli.config, args),
         Command::Secrets => client::secrets(cli.config),
+        Command::PlatformSecret { name } => client::platform_secret(cli.config, &name),
         Command::Renew => client::renew(cli.config),
         Command::Activity => client::activity(cli.config),
         Command::Broker(args) => client::broker(cli.config, args),

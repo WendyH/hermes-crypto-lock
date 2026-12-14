@@ -205,10 +205,67 @@ impl AppState {
     pub async fn sweep_once(&self) {
         let now = Utc::now();
         let expired = self.sessions.sweep(now, ChronoDuration::seconds(300));
-        let expired_leases = self.leases.sweep(now);
+        // An expired lease is kept as a tombstone for an hour: the broker polls
+        // every `lease_check_seconds` and must see "expired", not "unknown".
+        let (expired_leases, _removed) = self.leases.sweep(now, ChronoDuration::seconds(3_600));
         self.limiters.sweep();
 
         if let Some(channel) = self.approval() {
+            // One reminder per card, `approval_reminder_seconds` before the
+            // deadline. The card and its buttons stay valid; this is only a
+            // second notification, never a new session.
+            let registry = self.registry.load();
+            for (approval_ref, client_id, expires_at) in self.sessions.pending_without_reminder(now)
+            {
+                let Some(entry) = registry
+                    .entries()
+                    .find(|entry| entry.config.client_id == client_id)
+                else {
+                    continue;
+                };
+                // A configured reminder longer than the approval window would
+                // fire at once; keep at least a minute between the card and
+                // the reminder.
+                let window = entry
+                    .config
+                    .approval_reminder_seconds
+                    .min(u64::from(entry.config.session_ttl_seconds).saturating_sub(60));
+                if window == 0 {
+                    continue;
+                }
+                let left = expires_at.signed_duration_since(now).num_seconds();
+                if left <= 0 || left > window as i64 {
+                    continue;
+                }
+                self.sessions.mark_reminded(&approval_ref, now);
+                let minutes_left = ((left + 59) / 60).max(1) as u32;
+                let handle = ApprovalHandle { approval_ref };
+                // Never block the sweeper on Telegram: a 429 sleep would stop
+                // expiring sessions and leases for every other client.
+                let channel = channel.clone();
+                let sessions = self.sessions.clone();
+                tokio::spawn(async move {
+                    let sent = tokio::time::timeout(
+                        Duration::from_secs(10),
+                        channel.remind(&handle, minutes_left),
+                    )
+                    .await;
+                    match sent {
+                        Ok(Ok(())) => info!(
+                            session = %approval_ref.log_prefix(),
+                            "approval reminder sent"
+                        ),
+                        Ok(Err(err)) => {
+                            warn!(?err, "telegram reminder for a pending approval failed");
+                            sessions.clear_reminded(&approval_ref, Utc::now());
+                        }
+                        Err(_) => {
+                            warn!("telegram reminder timed out");
+                            sessions.clear_reminded(&approval_ref, Utc::now());
+                        }
+                    }
+                });
+            }
             for (approval_ref, _was_approved) in expired {
                 self.metrics.session_terminal("expired");
                 let handle = ApprovalHandle { approval_ref };

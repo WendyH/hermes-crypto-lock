@@ -130,7 +130,12 @@ pub fn build(input: EnvelopeInput) -> Result<EnvelopeOutput, EnvelopeError> {
             approval_ref: input.approval_ref,
             peer_ip: input.peer_ip,
             bind_to_ip: input.bind_lease_to_ip,
-            expires_at: lease_expires_at.expect("lease expiry for proxy routes"),
+            expires_at: std::sync::Mutex::new(
+                lease_expires_at.expect("lease expiry for proxy routes"),
+            ),
+            chain_started_at: now,
+            last_notice_at: std::sync::atomic::AtomicI64::new(0),
+            expiry_notified: std::sync::atomic::AtomicBool::new(false),
             revoked: std::sync::atomic::AtomicBool::new(false),
             proxy_secrets: lease_secrets,
             token_hash: hash_lease_token(&token),

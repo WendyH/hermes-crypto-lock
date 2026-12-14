@@ -97,6 +97,10 @@ async fn harness() -> Harness {
     let client_id = ClientId::parse("hermes-proxy-test").unwrap();
     let token = generate_auth_token();
     let profile = ClientProfile {
+        renewal: hcl_config::RenewalMode::OnActivity,
+        chain_ttl_seconds: 604_800,
+        renewal_notice_seconds: 86_400,
+        approval_reminder_seconds: 600,
         client_id: client_id.clone(),
         description: None,
         auth_token_hash: TokenHash::from_bytes(hash_auth_token(&token)).format(),
@@ -168,7 +172,10 @@ fn lease(harness: &Harness, token: &str, peer_ip: IpAddr, secret: &str) -> Arc<L
         approval_ref: ApprovalRef::generate(),
         peer_ip,
         bind_to_ip: true,
-        expires_at: Utc::now() + chrono::Duration::minutes(10),
+        expires_at: std::sync::Mutex::new(Utc::now() + chrono::Duration::minutes(10)),
+        chain_started_at: chrono::Utc::now(),
+        last_notice_at: std::sync::atomic::AtomicI64::new(0),
+        expiry_notified: std::sync::atomic::AtomicBool::new(false),
         revoked: AtomicBool::new(false),
         proxy_secrets: BTreeMap::from([(
             "OPENAI_API_KEY".to_string(),
