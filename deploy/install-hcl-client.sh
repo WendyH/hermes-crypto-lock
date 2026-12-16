@@ -9,7 +9,7 @@
 # broker runs as a systemd *user* unit. Never prints the token.
 set -euo pipefail
 
-VERSION="${HCL_VERSION:-2.1.0}"
+VERSION="${HCL_VERSION:-2.1.1}"
 REPO="${HCL_REPO:-WendyH/hermes-crypto-lock}"
 DEST="${HCL_DEST:-$HOME/.local/bin}"
 CONFIG="${HCL_CONFIG:-$HOME/.config/hcl/client.toml}"
@@ -35,7 +35,7 @@ Usage: install-hcl-client.sh [options]
   --pin PIN           SPKI pin (required with --server)
   --client-id ID      client id reserved by the admin (required with --server)
   --ca FILE           server PEM certificate (self-signed servers)
-  --version V         release version (default 2.1.0)
+  --version V         release version (default 2.1.1)
   --dest DIR          install directory (default ~/.local/bin)
   --config FILE       client.toml path (default ~/.config/hcl/client.toml)
   --binary-dir DIR    use a local build instead of downloading

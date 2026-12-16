@@ -5,6 +5,21 @@
 
 ## [Unreleased]
 
+## [2.1.1] — 2026-12-16
+
+Серверный fallback для OpenCode Go: запросы без `x-opencode-session` больше не
+получают `400 Request is missing x-opencode-session`.
+
+### Исправлено
+
+- **Прокси: стабильный `x-opencode-session`.** Если клиент не прислал заголовок,
+  сервер выводит его из id лизы (BLAKE3 от client id и хеша lease-токена) и
+  подставляет перед отправкой upstream. Значение одинаково для всех запросов и
+  ретраев одного лиза и меняется с новым лизом, поэтому маршрутизация и кеш
+  шлюза OpenCode Go не разъезжаются. Клиентский заголовок уходит без изменений;
+  при генерации пишется `DEBUG`-запись в лог сервера. Работает и для обычного
+  `curl` через `/proxy/<route>/...`, без обновления клиента.
+
 ## [2.1.0] — 2026-12-14
 
 Надёжность лиза и канала одобрения. Обратная совместимость client.toml
@@ -466,6 +481,10 @@
 - `deploy/` — установщики для Linux и Windows, systemd-юниты, задача планировщика для
   broker'а, эталонные конфиги.
 
-[Unreleased]: https://github.com/WendyH/hermes-crypto-lock/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/WendyH/hermes-crypto-lock/compare/v2.1.1...HEAD
+
+[2.1.1]: https://github.com/WendyH/hermes-crypto-lock/compare/v2.1.0...v2.1.1
+
+[2.1.0]: https://github.com/WendyH/hermes-crypto-lock/releases/tag/v2.1.0
 
 [2.0.0]: https://github.com/WendyH/hermes-crypto-lock/releases/tag/v2.0.0

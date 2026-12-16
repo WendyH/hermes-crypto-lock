@@ -81,6 +81,16 @@ The config file was not found. Pass `--config` or place it at the default path
 The broker socket is missing or the server is unreachable. Start the broker,
 check the socket path, and check the server URL.
 
+## `400 Request is missing x-opencode-session`
+
+The OpenCode Go gateway routes requests by `x-opencode-session` and rejects a
+request without it. Since 2.1.1 the server adds a lease-stable value when the
+header is absent, so seeing this means the server is older than 2.1.1 or the
+request bypasses the proxy. Update the server. A value sent by the relay or the
+client is forwarded unchanged; when the server generates one, the value is
+logged at `debug` level (`x-opencode-session is missing; generated a
+lease-stable value`).
+
 ## Port 38999 is already in use (OpenCode relay)
 
 The relay treats an existing listener as its own and reports success. Stop the

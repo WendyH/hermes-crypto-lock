@@ -30,10 +30,10 @@ baseline. Windows and the server build are unaffected.
 
 ## Versions
 
-- Workspace version: `2.0.0`.
+- Workspace version: `2.1.1`.
 - Wire schema: `schema_version: 1`.
 - Vault format: `HCL1`, `format_version: 1`.
-- Hermes plugin: `2.0.0`, `requires_hermes >= 0.22.7`.
+- Hermes plugin: `2.1.1`, `requires_hermes >= 0.22.7`.
 - OpenCode relay: tested with OpenCode 2.4.3, Node 20+.
 - ThinkRail: tested with 0.5.0 / pi 1.6.1 / Bun 1.4.4 on Windows.
 
@@ -57,6 +57,13 @@ limited to 64 KiB.
 Tested with 2.4.3. The plugin relies on the V2 `plugins` key and a loopback
 relay; a future OpenCode release may change the plugin API. Pin the tested
 version if your setup is critical.
+
+The OpenCode Go gateway routes requests by `x-opencode-session` and rejects a
+request without it (`400 Request is missing x-opencode-session`). Since 2.1.1
+the server fills a missing header with a lease-stable value, so plain `curl`
+through `/proxy/<route>/...` works too; a header sent by the relay or the client
+is forwarded unchanged. The value is stable for one lease, which keeps gateway
+routing and caching intact, and changes with a new lease.
 
 ## Upgrade notes
 
