@@ -360,6 +360,7 @@ fn setup(explicit: Option<PathBuf>, args: SetupArgs) -> Result<i32> {
             url,
             state_dir: state_dir.clone(),
             log: "info".to_string(),
+            session_header_fallback: true,
         },
         tls: TlsSection {
             mode: "auto".to_string(),

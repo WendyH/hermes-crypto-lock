@@ -18,6 +18,7 @@ review the threat model. The user-facing path starts at
 ## Integrations
 
 - [Hermes plugin](hermes-integration.md)
+- [OpenCode relay](integrations/opencode.md)
 
 ## Process
 

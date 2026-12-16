@@ -208,6 +208,7 @@ async fn harness_with(catalog: Option<ModelCatalog>, models_source: ModelsSource
         },
         telegram_shared_bot_token: None,
         limits: LimitsConfig::default(),
+        session_header_fallback: true,
         clients: vec![profile],
     };
     let upstream_client = reqwest::Client::builder()
@@ -592,4 +593,104 @@ async fn a_large_json_body_is_forwarded_unchecked() {
     assert_eq!(status, StatusCode::OK, "oversized bodies are fail-open");
     let (_, echoed) = body_of(response).await;
     assert_eq!(echoed["body"].as_str().unwrap().len(), body.len());
+}
+
+#[tokio::test]
+async fn duplicate_model_ids_across_routes_are_distinguishable_and_route_separately() {
+    let mut catalog = catalog();
+    catalog.default_model = None;
+    let mut duplicate = model("gpt-6-sol", "anthropic");
+    duplicate.upstream_model = Some("gpt-6-sol-anthropic".to_string());
+    catalog.models.push(duplicate);
+    let harness = harness_with(Some(catalog), ModelsSource::Merge).await;
+    let token = generate_lease_token();
+    harness
+        .state
+        .leases
+        .insert(lease(&harness, &token, PEER.ip()));
+
+    // The catalog document exposes provider-qualified ids for the collision,
+    // while the unambiguous model stays bare.
+    let request = Request::builder()
+        .method("GET")
+        .uri("/api/v1/models")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, response) = call(&harness, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, document) = body_of(response).await;
+    let models = document["models"].as_array().unwrap();
+    let openai = models
+        .iter()
+        .find(|row| row["id"] == "openai/gpt-6-sol")
+        .unwrap();
+    assert_eq!(openai["route"], "openai");
+    assert_eq!(openai["model_id"], "gpt-6-sol");
+    let anthropic = models
+        .iter()
+        .find(|row| row["id"] == "anthropic/gpt-6-sol")
+        .unwrap();
+    assert_eq!(anthropic["route"], "anthropic");
+    assert_eq!(anthropic["model_id"], "gpt-6-sol");
+    assert!(models.iter().any(|row| row["id"] == "claude-opus-4.6"));
+
+    // Each qualified choice reaches its own route and is rewritten to that
+    // route's upstream id.
+    let mapped = Request::builder()
+        .method("POST")
+        .uri("/proxy/openai/v1/echo")
+        .header("x-hcl-lease-token", &token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"model":"openai/gpt-6-sol","input":"hi"}"#))
+        .unwrap();
+    let (status, response) = call(&harness, mapped).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = body_of(response).await;
+    let forwarded: Value = serde_json::from_str(body["body"].as_str().unwrap()).unwrap();
+    assert_eq!(forwarded["model"], "gpt-6-sol");
+
+    let mapped = Request::builder()
+        .method("POST")
+        .uri("/proxy/anthropic/v1/echo")
+        .header("x-hcl-lease-token", &token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"model":"anthropic/gpt-6-sol","input":"hi"}"#,
+        ))
+        .unwrap();
+    let (status, response) = call(&harness, mapped).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = body_of(response).await;
+    let forwarded: Value = serde_json::from_str(body["body"].as_str().unwrap()).unwrap();
+    assert_eq!(forwarded["model"], "gpt-6-sol-anthropic");
+
+    // Existing clients that send the bare id still map on the chosen route.
+    let mapped = Request::builder()
+        .method("POST")
+        .uri("/proxy/anthropic/v1/echo")
+        .header("x-hcl-lease-token", &token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"model":"gpt-6-sol","input":"hi"}"#))
+        .unwrap();
+    let (status, response) = call(&harness, mapped).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = body_of(response).await;
+    let forwarded: Value = serde_json::from_str(body["body"].as_str().unwrap()).unwrap();
+    assert_eq!(forwarded["model"], "gpt-6-sol-anthropic");
+
+    // A qualified id for the wrong route is refused, never silently routed.
+    let wrong = Request::builder()
+        .method("POST")
+        .uri("/proxy/openai/v1/echo")
+        .header("x-hcl-lease-token", &token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"model":"anthropic/gpt-6-sol","input":"hi"}"#,
+        ))
+        .unwrap();
+    let (status, response) = call(&harness, wrong).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, body) = body_of(response).await;
+    assert_eq!(body["error"]["code"], ErrorCode::ModelNotInCatalog.as_str());
 }

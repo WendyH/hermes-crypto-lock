@@ -30,11 +30,11 @@ baseline. Windows and the server build are unaffected.
 
 ## Versions
 
-- Workspace version: `2.1.1`.
+- Workspace version: `2.2.0`.
 - Wire schema: `schema_version: 1`.
 - Vault format: `HCL1`, `format_version: 1`.
-- Hermes plugin: `2.1.1`, `requires_hermes >= 0.22.7`.
-- OpenCode relay: tested with OpenCode 2.4.3, Node 20+.
+- Hermes plugin: `2.2.0`, `requires_hermes >= 0.22.7`.
+- OpenCode relay: tested with OpenCode 2.4.3, Node 20+, HCL `2.2.0`.
 - ThinkRail: tested with 0.5.0 / pi 1.6.1 / Bun 1.4.4 on Windows.
 
 A change to the envelope schema, the `HCL1` layout or the API that breaks a
@@ -56,14 +56,24 @@ limited to 64 KiB.
 
 Tested with 2.4.3. The plugin relies on the V2 `plugins` key and a loopback
 relay; a future OpenCode release may change the plugin API. Pin the tested
-version if your setup is critical.
+version if your setup is critical. The relay ships in
+`integrations/opencode/hcl-lease-plugin` in the release archive and reads
+`server`, `pin` and `provider` from `client.toml`.
 
 The OpenCode Go gateway routes requests by `x-opencode-session` and rejects a
 request without it (`400 Request is missing x-opencode-session`). Since 2.1.1
 the server fills a missing header with a lease-stable value, so plain `curl`
 through `/proxy/<route>/...` works too; a header sent by the relay or the client
 is forwarded unchanged. The value is stable for one lease, which keeps gateway
-routing and caching intact, and changes with a new lease.
+routing and caching intact, and changes with a new lease. `[server]`
+`session_header_fallback = false` disables the fallback.
+
+Since 2.2.0 a client catalog may declare the same model id on two routes:
+`GET /api/v1/models` and the route `/models` surfaces expose colliding entries
+as `<route>/<id>`, and the server maps that qualified id only on the matching
+route. `hcl write-hermes-config` writes qualified keys and `route · model`
+display names, so Telegram `/model <route>/<model>` is unambiguous; bare ids
+remain accepted on their own route for older configs.
 
 ## Upgrade notes
 

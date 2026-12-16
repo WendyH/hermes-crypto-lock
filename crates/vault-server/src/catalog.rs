@@ -18,7 +18,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::StreamExt;
-use hcl_config::{CatalogModel, ModelsSource, UpstreamRoute};
+use hcl_config::{CatalogModel, ModelCatalog, ModelsSource, UpstreamRoute};
 use secrecy::ExposeSecret;
 use serde_json::{json, Map, Value};
 use tracing::{error, info, warn};
@@ -61,24 +61,47 @@ pub fn document(entry: &ProfileEntry, public_base_url: &str) -> Value {
         .collect();
     let catalog = config.model_catalog.as_ref();
     let models: Vec<Value> = catalog
-        .map(|catalog| catalog.models.iter().map(render_model).collect())
+        .map(|catalog| {
+            catalog
+                .models
+                .iter()
+                .map(|model| render_model(catalog, model))
+                .collect()
+        })
         .unwrap_or_default();
+    let default_model = catalog
+        .and_then(|catalog| catalog.default_model.as_deref())
+        .and_then(|default| {
+            catalog.and_then(|catalog| {
+                catalog
+                    .resolve(default)
+                    .map(|model| catalog.qualified_id(model))
+            })
+        });
     json!({
         "version": CATALOG_VERSION,
         "label": catalog
             .and_then(|catalog| catalog.label.clone())
             .unwrap_or_else(|| DEFAULT_LABEL.to_string()),
-        "default_model": catalog.and_then(|catalog| catalog.default_model.clone()),
+        "default_model": default_model,
         "reject_unknown_models": catalog.is_some_and(|catalog| catalog.reject_unknown_models),
         "routes": routes,
         "models": models,
     })
 }
 
-fn render_model(model: &CatalogModel) -> Value {
+fn render_model(catalog: &ModelCatalog, model: &CatalogModel) -> Value {
     let mut row = Map::new();
-    row.insert("id".to_string(), json!(model.id));
+    let id = catalog.qualified_id(model);
+    let qualified = id != model.id;
+    row.insert("id".to_string(), json!(id));
     row.insert("route".to_string(), json!(model.route));
+    if qualified {
+        // Keep the original catalog id visible so clients can map the
+        // qualified key back, and mark why the id carries a provider prefix.
+        row.insert("model_id".to_string(), json!(model.id));
+        row.insert("qualified".to_string(), json!(true));
+    }
     if let Some(upstream) = &model.upstream_model {
         row.insert("upstream_model".to_string(), json!(upstream));
     }
@@ -117,18 +140,27 @@ fn render_model(model: &CatalogModel) -> Value {
 /// context window when the catalog knows it; upstream-only rows are listed by
 /// id alone.
 fn openai_list(entry: &ProfileEntry, route_name: &str, upstream_ids: &[String]) -> Value {
-    let mut seen: HashSet<&str> = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut catalog_ids: HashSet<&str> = HashSet::new();
     let mut data: Vec<Value> = Vec::new();
-    if let Some(catalog) = &entry.config.model_catalog {
+    let catalog = entry.config.model_catalog.as_ref();
+    if let Some(catalog) = catalog {
         for model in catalog.models_for_route(route_name) {
-            if !seen.insert(model.id.as_str()) {
+            catalog_ids.insert(model.id.as_str());
+            let id = catalog.qualified_id(model);
+            let qualified = id != model.id;
+            if !seen.insert(id.clone()) {
                 continue;
             }
             let mut row = Map::new();
-            row.insert("id".to_string(), json!(model.id));
+            row.insert("id".to_string(), json!(id));
             row.insert("object".to_string(), json!("model"));
             row.insert("owned_by".to_string(), json!("hcl"));
             row.insert("context_length".to_string(), json!(model.context_length));
+            if qualified {
+                row.insert("model_id".to_string(), json!(model.id));
+                row.insert("qualified".to_string(), json!(true));
+            }
             if let Some(display) = &model.display_name {
                 row.insert("display_name".to_string(), json!(display));
             }
@@ -136,14 +168,35 @@ fn openai_list(entry: &ProfileEntry, route_name: &str, upstream_ids: &[String]) 
         }
     }
     for id in upstream_ids {
-        if !seen.insert(id.as_str()) {
+        // A local catalog row always wins over the same id from the upstream.
+        if catalog_ids.contains(id.as_str()) {
             continue;
         }
-        data.push(json!({
-            "id": id,
-            "object": "model",
-            "owned_by": "upstream",
-        }));
+        // An upstream-only id that another route's catalog already declares
+        // gets the same `<route>/<id>` disambiguation.
+        let qualified = catalog.is_some_and(|catalog| {
+            catalog
+                .models
+                .iter()
+                .any(|model| model.route != route_name && model.id == *id)
+        });
+        let rendered = if qualified {
+            format!("{route_name}/{id}")
+        } else {
+            id.clone()
+        };
+        if !seen.insert(rendered.clone()) {
+            continue;
+        }
+        let mut row = Map::new();
+        row.insert("id".to_string(), json!(rendered));
+        row.insert("object".to_string(), json!("model"));
+        row.insert("owned_by".to_string(), json!("upstream"));
+        if qualified {
+            row.insert("model_id".to_string(), json!(id));
+            row.insert("qualified".to_string(), json!(true));
+        }
+        data.push(Value::Object(row));
     }
     json!({ "object": "list", "data": data })
 }
@@ -474,5 +527,49 @@ mod tests {
         assert_eq!(data.len(), 1);
         assert_eq!(data[0]["id"], "gpt-6-sol");
         assert_eq!(data[0]["object"], "model");
+    }
+
+    #[test]
+    fn duplicate_ids_across_routes_are_provider_qualified() {
+        let mut entry = entry();
+        {
+            let catalog = entry.config.model_catalog.as_mut().unwrap();
+            let mut duplicate = model("gpt-6-sol", "anthropic");
+            duplicate.display_name = Some("GPT Anthropic".to_string());
+            catalog.models.push(duplicate);
+            catalog.default_model = Some("openai/gpt-6-sol".to_string());
+        }
+        let document = document(&entry, "https://vault.example.com");
+        let models = document["models"].as_array().unwrap();
+        let ids: Vec<&str> = models
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert!(ids.contains(&"openai/gpt-6-sol"), "{ids:?}");
+        assert!(ids.contains(&"anthropic/gpt-6-sol"), "{ids:?}");
+        assert!(ids.contains(&"claude-opus-4.6"), "{ids:?}");
+        let qualified = models
+            .iter()
+            .find(|row| row["id"] == "openai/gpt-6-sol")
+            .unwrap();
+        assert_eq!(qualified["route"], "openai");
+        assert_eq!(qualified["model_id"], "gpt-6-sol");
+        assert_eq!(qualified["qualified"], true);
+        assert_eq!(document["default_model"], "openai/gpt-6-sol");
+
+        let openai = openai_list(&entry, "openai", &[]);
+        let data = openai["data"].as_array().unwrap();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0]["id"], "openai/gpt-6-sol");
+        assert_eq!(data[0]["model_id"], "gpt-6-sol");
+        let anthropic = openai_list(&entry, "anthropic", &[]);
+        let ids: Vec<&str> = anthropic["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert!(ids.contains(&"anthropic/gpt-6-sol"), "{ids:?}");
+        assert!(ids.contains(&"claude-opus-4.6"), "{ids:?}");
     }
 }

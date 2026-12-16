@@ -12,6 +12,8 @@ The suite covers:
 - lease expiry, revocation, IP binding, rate limits;
 - the full proxy flow, including SSE and header injection;
 - broker IPC, `--token`, `--secrets`, zeroization and oversized responses;
+- model catalog qualification for duplicate ids across routes and provider-qualified routing;
+- OpenCode relay parser/pin/URL unit tests (`node --test integrations/opencode/hcl-lease-plugin/test/relay.test.js`);
 - installer helper parsing (PowerShell tests, separate).
 
 ## What is not automated

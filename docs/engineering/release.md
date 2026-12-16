@@ -13,11 +13,13 @@ with the plugin.
 ## Checklist
 
 1. Update `CHANGELOG.md` (user-visible effects, not commit titles).
-2. Bump `[workspace.package].version` and `integrations/hermes/hcl/plugin.yaml`.
+2. Bump `[workspace.package].version`, `integrations/hermes/hcl/plugin.yaml`
+   and `integrations/opencode/hcl-lease-plugin/package.json`.
 3. Run the local gate from `CONTRIBUTING.md`.
 4. Tag `vX.Y.Z` and push the tag.
-5. The release workflow builds Linux and Windows, packages the installers and
-   examples, writes `SHA256SUMS`, and publishes the GitHub release.
+5. The release workflow builds Linux and Windows, packages the installers,
+   examples, Hermes plugin and OpenCode relay, writes `SHA256SUMS`, and
+   publishes the GitHub release.
 6. Verify the release from a clean host: download the assets, run the installer,
    confirm the checksum and a health check.
 

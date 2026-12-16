@@ -318,7 +318,8 @@ Authorization: Bearer hcl_l2_...
 `default_model`, `reject_unknown_models`, маршруты клиента (`name`, `base_url`,
 `path_prefix`, `models_source`) и модели (`id`, `route`, `upstream_model`,
 `display_name`, `api_mode`, `context_length`, `max_output_tokens`,
-`capabilities`, `thinking`). Ни значения секрета, ни имя ключа vault не рендерятся.
+`capabilities`, `thinking`, плюс `model_id`/`qualified` у записей с
+квалифицированной `<route>/<id>`). Ни значения секрета, ни имя ключа vault не рендерятся.
 Пустой `models` — валидный ответ: каталог ещё не задан.
 
 `GET <path_prefix>models` на маршруте с `models_source = catalog` отвечает локально
@@ -326,6 +327,11 @@ Authorization: Bearer hcl_l2_...
 upstream; `merge` сначала спрашивает upstream и добавляет его id после каталоговых
 (падение upstream деградирует к каталогу, не к ошибке). `upstream` — прежний
 pass-through без изменений.
+
+Если одна `id` объявлена на нескольких маршрутах, обе записи в каталоге и в
+`/models` получают вид `<route>/<id>`; `model_id` хранит исходную id. Прокси
+принимает такую форму только на совпадающем маршруте и переписывает `model` в
+`upstream_model`/исходную id; голую id на своём маршруте по-прежнему принимает.
 
 При `reject_unknown_models = true` сервер проверяет верхнеуровневое поле `model`
 JSON-тела: неизвестная модель — `400 model_not_in_catalog`, известная с другим

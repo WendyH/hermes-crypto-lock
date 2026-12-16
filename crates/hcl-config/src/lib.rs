@@ -115,6 +115,10 @@ pub struct ServerConfig {
     /// Language of the approval cards. `en` unless the deployment says `ru`.
     #[serde(default)]
     pub message_language: MessageLanguage,
+    /// Fill a missing `x-opencode-session` on proxied requests with a
+    /// lease-stable value. On by default so older relays and plain `curl` work.
+    #[serde(default = "default_true")]
+    pub session_header_fallback: bool,
     pub clients: Vec<ClientProfile>,
 }
 
@@ -135,6 +139,7 @@ impl fmt::Debug for ServerConfig {
             )
             .field("limits", &self.limits)
             .field("message_language", &self.message_language)
+            .field("session_header_fallback", &self.session_header_fallback)
             .field("clients", &self.clients)
             .finish()
     }
@@ -506,6 +511,48 @@ pub struct ModelCatalog {
 impl ModelCatalog {
     pub fn model(&self, id: &str) -> Option<&CatalogModel> {
         self.models.iter().find(|model| model.id == id)
+    }
+
+    /// Resolve a model by bare id or by the provider-qualified `<route>/<id>`
+    /// form used when two routes declare the same id. A bare id that appears on
+    /// more than one route is ambiguous and resolves to `None`.
+    pub fn resolve(&self, id: &str) -> Option<&CatalogModel> {
+        if let Some((route, bare)) = id.split_once('/') {
+            if let Some(model) = self
+                .models
+                .iter()
+                .find(|model| model.route == route && model.id == bare)
+            {
+                return Some(model);
+            }
+        }
+        let mut matches = self.models.iter().filter(|model| model.id == id);
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(first)
+    }
+
+    /// Number of routes that declare `id` (the same route twice still counts
+    /// as one provider; validation rejects that separately).
+    pub fn routes_for_id(&self, id: &str) -> usize {
+        let mut seen = HashSet::new();
+        for model in self.models.iter().filter(|model| model.id == id) {
+            seen.insert(model.route.as_str());
+        }
+        seen.len()
+    }
+
+    /// Model id exposed to clients: the bare catalog id, or `<route>/<id>` when
+    /// the same id exists on more than one route so the two entries stay
+    /// distinguishable in a client-side provider/model picker.
+    pub fn qualified_id(&self, model: &CatalogModel) -> String {
+        if self.routes_for_id(&model.id) > 1 {
+            format!("{}/{}", model.route, model.id)
+        } else {
+            model.id.clone()
+        }
     }
 
     pub fn models_for_route<'a>(
@@ -1221,7 +1268,7 @@ fn validate_model_catalog(
         }
     }
 
-    let mut ids: HashSet<&str> = HashSet::new();
+    let mut ids: HashSet<(&str, &str)> = HashSet::new();
     for (index, model) in catalog.models.iter().enumerate() {
         let path = format!("{base}.models[{index}]");
         if !valid_model_id(&model.id) {
@@ -1230,7 +1277,11 @@ fn validate_model_catalog(
                 "must be 1..=96 printable ASCII characters without spaces",
             );
         }
-        if !ids.insert(model.id.as_str()) {
+        // The same model id on two routes is a real-world case (two providers
+        // offering the same upstream model). It is allowed and disambiguated
+        // at projection time with `<route>/<id>`; two entries with the same id
+        // on one route are still a mistake.
+        if !ids.insert((model.id.as_str(), model.route.as_str())) {
             errors.push(
                 format!("{path}.id"),
                 format!("duplicate model id '{}'", model.id),
@@ -1283,10 +1334,15 @@ fn validate_model_catalog(
     }
 
     if let Some(default) = &catalog.default_model {
-        if !ids.contains(default.as_str()) {
+        if catalog.resolve(default).is_none() {
+            let ambiguous = catalog.routes_for_id(default) > 1;
             errors.push(
                 format!("{base}.default_model"),
-                format!("'{default}' is not one of models[].id"),
+                if ambiguous {
+                    format!("'{default}' is declared by multiple routes; use '<route>/{default}'")
+                } else {
+                    format!("'{default}' is not one of models[].id")
+                },
             );
         }
     }
@@ -1427,6 +1483,7 @@ mod tests {
             },
             telegram_shared_bot_token: Some(SecretString::from("123:ABC".to_string())),
             limits: LimitsConfig::default(),
+            session_header_fallback: true,
             clients: vec![sample_profile(dir)],
         }
     }
@@ -1711,6 +1768,50 @@ broker:
         let err = catalog_error(&config);
         assert!(err.contains("model_catalog.models[2].id"), "{err}");
         assert!(err.contains("duplicate model id 'gpt-6-sol'"), "{err}");
+    }
+
+    #[test]
+    fn catalog_allows_the_same_id_on_two_routes_and_qualifies_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = catalog_server(dir.path(), 2);
+        {
+            let catalog = config.clients[0].model_catalog.as_mut().unwrap();
+            let mut duplicate = catalog.models[1].clone();
+            duplicate.route = "anthropic".to_string();
+            catalog.models.push(duplicate);
+            catalog.default_model = Some("openai/gpt-6-sol".to_string());
+        }
+        config.validate(&master()).unwrap();
+        let catalog = config.clients[0].model_catalog.as_ref().unwrap();
+        assert_eq!(catalog.routes_for_id("gpt-6-sol"), 2);
+        assert_eq!(
+            catalog.qualified_id(catalog.model("gpt-6-sol").unwrap()),
+            "openai/gpt-6-sol"
+        );
+        assert_eq!(
+            catalog.resolve("anthropic/gpt-6-sol").unwrap().route,
+            "anthropic"
+        );
+        assert_eq!(catalog.resolve("openai/gpt-6-sol").unwrap().route, "openai");
+        assert!(
+            catalog.resolve("gpt-6-sol").is_none(),
+            "bare id is ambiguous"
+        );
+        assert_eq!(
+            catalog.qualified_id(catalog.model("claude-opus-4.6").unwrap()),
+            "claude-opus-4.6",
+            "an unambiguous id stays bare"
+        );
+
+        // A bare default_model is ambiguous and rejected with a fix hint.
+        config.clients[0]
+            .model_catalog
+            .as_mut()
+            .unwrap()
+            .default_model = Some("gpt-6-sol".to_string());
+        let err = catalog_error(&config);
+        assert!(err.contains("model_catalog.default_model"), "{err}");
+        assert!(err.contains("use '<route>/gpt-6-sol'"), "{err}");
     }
 
     #[test]

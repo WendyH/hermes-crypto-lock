@@ -172,7 +172,8 @@ async fn proxy_request(
     // a lease-stable value; a header supplied by the client is never replaced.
     // The second check keeps a route whose `inject_header` happens to be
     // `x-opencode-session` from losing its injected secret.
-    if !parts.headers.contains_key(OPENCODE_SESSION_HEADER)
+    if state.config.load().session_header_fallback
+        && !parts.headers.contains_key(OPENCODE_SESSION_HEADER)
         && !upstream_headers.contains_key(OPENCODE_SESSION_HEADER)
     {
         let session = lease_session_id(&lease);

@@ -11,7 +11,7 @@
 set -euo pipefail
 
 REPO="${HCL_REPO:-WendyH/hermes-crypto-lock}"
-VERSION="${HCL_VERSION:-2.1.1}"
+VERSION="${HCL_VERSION:-2.2.0}"
 PREFIX="${HCL_PREFIX:-/opt/hermes-crypto-lock}"
 CONFIG_DIR="${HCL_CONFIG_DIR:-/etc/hermes-crypto-lock}"
 STATE_DIR="${HCL_STATE_DIR:-/var/lib/hermes-crypto-lock}"
@@ -37,7 +37,7 @@ Usage: install.sh [options]
   --chat-id ID           Telegram chat for approvals
   --approvers IDS        comma-separated Telegram user ids
   --telegram-token-file  file containing the bot token (or HCL_TELEGRAM_BOT_TOKEN)
-  --version VER          release to install (default: 2.1.1)
+  --version VER          release to install (default: 2.2.0)
   --prefix DIR           install prefix (default: /opt/hermes-crypto-lock)
   --config-dir DIR       config directory (default: /etc/hermes-crypto-lock)
   --state-dir DIR        vault/state directory (default: /var/lib/hermes-crypto-lock)

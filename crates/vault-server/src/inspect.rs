@@ -29,6 +29,7 @@ use crate::state::AppState;
 pub struct CatalogView<'a> {
     models: Vec<&'a CatalogModel>,
     max_inspect_bytes: usize,
+    route: &'a str,
 }
 
 impl<'a> CatalogView<'a> {
@@ -47,10 +48,22 @@ impl<'a> CatalogView<'a> {
         Some(Self {
             models,
             max_inspect_bytes: usize::try_from(catalog.max_inspect_bytes).unwrap_or(usize::MAX),
+            route,
         })
     }
 
     fn lookup(&self, id: &str) -> Option<&CatalogModel> {
+        // Clients receive `<route>/<id>` for models whose bare id exists on
+        // several routes; accept that form on this route and still accept the
+        // bare id for older configs. A prefix naming another route is rejected.
+        if let Some(bare) = id
+            .strip_prefix(self.route)
+            .and_then(|rest| rest.strip_prefix('/'))
+        {
+            if let Some(model) = self.models.iter().copied().find(|model| model.id == bare) {
+                return Some(model);
+            }
+        }
         self.models.iter().copied().find(|model| model.id == id)
     }
 }
@@ -455,6 +468,25 @@ mod tests {
             "a model of another route must not validate here"
         );
         assert!(CatalogView::for_route(&profile, "missing").is_none());
+    }
+
+    #[test]
+    fn a_qualified_id_resolves_only_on_its_own_route() {
+        let mut catalog = catalog(true, 1024);
+        let mut duplicate = catalog.models[0].clone();
+        duplicate.route = "anthropic".to_string();
+        catalog.models.push(duplicate);
+        let profile = profile(Some(catalog));
+        let openai = CatalogView::for_route(&profile, "openai").expect("route has models");
+        assert!(openai.lookup("known").is_some());
+        assert!(openai.lookup("openai/known").is_some());
+        assert!(
+            openai.lookup("anthropic/known").is_none(),
+            "another route's qualified id must not validate here"
+        );
+        let anthropic = CatalogView::for_route(&profile, "anthropic").expect("route has models");
+        assert!(anthropic.lookup("anthropic/known").is_some());
+        assert!(anthropic.lookup("openai/known").is_none());
     }
 
     #[test]

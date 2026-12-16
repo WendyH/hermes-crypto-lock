@@ -7,9 +7,9 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$ServerUrl,
-    [string]$ClientExe = (Join-Path $env:LOCALAPPDATA 'HermesCryptoLock\vault-client.exe'),
-    [string]$ConfigPath = (Join-Path $env:LOCALAPPDATA 'hermes\vault.yaml'),
-    [string]$CertPath = (Join-Path $env:LOCALAPPDATA 'hermes\hcl-e2e-ca.pem'),
+    [string]$ClientExe = (Join-Path $env:LOCALAPPDATA 'HCL\bin\hcl.exe'),
+    [string]$ConfigPath = (Join-Path $env:LOCALAPPDATA 'HCL\client.toml'),
+    [string]$CertPath = (Join-Path $env:LOCALAPPDATA 'HCL\ca.pem'),
     [string]$Route = 'opencode',
     [string]$OpenCodeCli = (Join-Path $env:LOCALAPPDATA 'Programs\@opencode-aidesktop\resources\opencode-cli.exe'),
     [string]$Model = 'hcl/hy4-flash-free',
@@ -18,7 +18,6 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot '..\deploy\install-helpers.ps1')
 
 $failures = 0
 $tempFiles = New-Object System.Collections.Generic.List[string]
@@ -48,50 +47,34 @@ function Invoke-Native {
     return [pscustomobject]@{ Output = @($lines); ExitCode = $code }
 }
 
-function Get-BrokerHealth {
-    param([string]$Name)
-    $client = [System.IO.Pipes.NamedPipeClientStream]::new(
-        '.', $Name, [System.IO.Pipes.PipeDirection]::InOut)
-    $client.Connect(5000)
-    try {
-        $bytes = [Text.Encoding]::UTF8.GetBytes("GET /health?v=1`n")
-        $client.Write($bytes, 0, $bytes.Length)
-        $client.Flush()
-        $reader = [IO.StreamReader]::new($client, [Text.Encoding]::UTF8)
-        $line = $reader.ReadLine()
-        if ([string]::IsNullOrWhiteSpace($line)) { return $null }
-        return ($line | ConvertFrom-Json)
-    } finally {
-        $client.Dispose()
+function Get-BrokerStatus {
+    $statusResult = Invoke-Native $ClientExe @('--config', $ConfigPath, 'broker', '--status', '--json')
+    $status = $null
+    if ($statusResult.ExitCode -eq 0 -and $statusResult.Output.Count -gt 0) {
+        try { $status = ($statusResult.Output | ConvertFrom-Json) } catch {}
     }
+    return [pscustomobject]@{ Status = $status; ExitCode = $statusResult.ExitCode }
 }
 
 try {
-    Report 'vault_client_exists' (Test-Path -LiteralPath $ClientExe) (-not (Test-Path -LiteralPath $ClientExe))
-    Report 'vault_config_exists' (Test-Path -LiteralPath $ConfigPath) (-not (Test-Path -LiteralPath $ConfigPath))
+    Report 'hcl_client_exists' (Test-Path -LiteralPath $ClientExe) (-not (Test-Path -LiteralPath $ClientExe))
+    Report 'hcl_config_exists' (Test-Path -LiteralPath $ConfigPath) (-not (Test-Path -LiteralPath $ConfigPath))
     Report 'ca_file_exists' (Test-Path -LiteralPath $CertPath) (-not (Test-Path -LiteralPath $CertPath))
     Report 'opencode_cli_exists' (Test-Path -LiteralPath $OpenCodeCli) (-not (Test-Path -LiteralPath $OpenCodeCli))
     if ($failures -gt 0) { throw 'required file is missing' }
 
-    # 1. Broker health over IPC.
-    $socket = Get-VaultBrokerSocket -Path $ConfigPath
-    if ($socket -match '^\\\\\.\\pipe\\(.+)$') {
-        $pipeName = $Matches[1]
-        $health = Get-BrokerHealth -Name $pipeName
-        if ($null -ne $health) {
-            Report 'broker_health_ok' ([bool]$health.ok) (-not $health.ok)
-            Report 'broker_revoked' ([bool]$health.revoked) ([bool]$health.revoked)
-            Report 'broker_route_present' (@($health.routes) -contains $Route) (@($health.routes) -notcontains $Route)
-        } else {
-            Report 'broker_health_ok' 'false' $true
-        }
+    # 1. Broker health through the client CLI.
+    $broker = Get-BrokerStatus
+    if ($null -ne $broker.Status) {
+        Report 'broker_running' ([bool]$broker.Status.running) (-not [bool]$broker.Status.running)
+        Report 'broker_reachable' ([bool]$broker.Status.reachable) (-not [bool]$broker.Status.reachable)
     } else {
-        Report 'broker_socket' 'missing' $true
+        Report 'broker_status' $broker.ExitCode $true
     }
 
     # 2. Token shape only. The value is never printed.
     $lease = $null
-    $tokenResult = Invoke-Native $ClientExe @('--token', '--route', $Route, '--config', $ConfigPath)
+    $tokenResult = Invoke-Native $ClientExe @('--config', $ConfigPath, 'token', '--provider', $Route)
     Report 'lease_token_exit' $tokenResult.ExitCode ($tokenResult.ExitCode -ne 0)
     if ($tokenResult.ExitCode -eq 0) {
         try {
@@ -142,6 +125,14 @@ try {
         } catch {}
         Report 'proxy_models_http' $code ($code -ne '200')
         Report 'proxy_models_count' $count ($count -le 0)
+
+        # A 2.1.1+ server fills a missing x-opencode-session itself. Plain curl
+        # (no relay) must therefore work too.
+        $noSessionFile = New-TempFile
+        $noSessionCode = (& curl.exe -sS --cacert $CertPath -o $noSessionFile -w '%{http_code}' `
+            -H "x-hcl-lease-token: $lease" `
+            "$ServerUrl/proxy/$Route/v1/models" 2>$null).Trim()
+        Report 'proxy_models_without_session_http' $noSessionCode ($noSessionCode -ne '200')
     }
 
     # 7. Loopback relay health + placeholder-key stripping.

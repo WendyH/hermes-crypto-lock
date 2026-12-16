@@ -5,6 +5,38 @@
 
 ## [Unreleased]
 
+## [2.2.0] — 2026-12-16
+
+OpenCode CLI и Desktop снова подключаются к HCL из коробки: интеграция
+`integrations/opencode` возвращена в репозиторий и в релизные архивы.
+
+### Добавлено
+
+- **OpenCode relay 2.2.0.** Плагин поднимает loopback-relay, берёт лиз через
+  `hcl token --provider <route>` на каждый запрос и подставляет
+  `x-hcl-lease-token`. `server`, `pin` и `provider` читаются из того же
+  `client.toml`, что пишет `hcl install`; дублировать их в окружении не нужно.
+- Relay проверяет SPKI pin из `client.toml` на каждом TLS-соединении, не
+  кеширует лиз (отзыв действует со следующего запроса) и удаляет
+  placeholder-`Authorization`, поэтому ключ провайдера не покидает сервер.
+- `x-opencode-session` генерируется один раз на процесс relay и переиспользуется
+  для всех запросов и ретраев; клиентский заголовок не перетирается.
+- **Каталог: одинаковые имена моделей на разных маршрутах.** Конфигурация
+  допускает одну `id` на двух провайдерах; сервер отдаёт такие записи как
+  `<route>/<id>` (исходная id остаётся в `model_id`), а прокси принимает
+  квалифицированную id только на её маршруте и переписывает в `upstream_model`
+  или исходную id. Старые клиенты с голой id на своём маршруте работают.
+- **Hermes/Telegram `/model`.** `hcl write-hermes-config` пишет различающиеся
+  ключи моделей и подпись `route · model` (`commandcode · deepseek-v4.1-flash`),
+  поэтому выбор `/model commandcode/<model>` однозначен и явный выбор сессии не
+  проигрывает авто-fallback.
+- **Опция `[server] session_header_fallback`** (по умолчанию `true`) управляет
+  серверной подстановкой `x-opencode-session`; `false` возвращает прозрачный
+  проброс без добавления заголовка.
+- Плагин входит в Linux- и Windows-архивы релиза; добавлены unit-тесты
+  (`node --test`) и страница
+  [OpenCode integration](docs/engineering/integrations/opencode.md).
+
 ## [2.1.1] — 2026-12-16
 
 Серверный fallback для OpenCode Go: запросы без `x-opencode-session` больше не
@@ -481,7 +513,9 @@
 - `deploy/` — установщики для Linux и Windows, systemd-юниты, задача планировщика для
   broker'а, эталонные конфиги.
 
-[Unreleased]: https://github.com/WendyH/hermes-crypto-lock/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/WendyH/hermes-crypto-lock/compare/v2.2.0...HEAD
+
+[2.2.0]: https://github.com/WendyH/hermes-crypto-lock/compare/v2.1.1...v2.2.0
 
 [2.1.1]: https://github.com/WendyH/hermes-crypto-lock/compare/v2.1.0...v2.1.1
 

@@ -3,6 +3,8 @@ target/
 __pycache__/
 *.py[cod]
 dist/
+!integrations/opencode/hcl-lease-plugin/dist/
+!integrations/opencode/hcl-lease-plugin/dist/index.js
 .env
 *.log
 .DS_Store

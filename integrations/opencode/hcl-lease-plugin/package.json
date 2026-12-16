@@ -1,0 +1,16 @@
+{
+  "name": "@hermes-crypto-lock/opencode-hcl-lease-plugin",
+  "version": "2.2.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenCode V2 plugin that attaches a short-lived HCL lease and session affinity header to every HCL provider request.",
+  "license": "WTFPL",
+  "main": "index.js",
+  "scripts": {
+    "check": "node --check dist/index.js && node --check index.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

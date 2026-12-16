@@ -99,6 +99,10 @@ async fn upstream() -> SocketAddr {
 }
 
 async fn harness() -> Harness {
+    harness_with_options(true).await
+}
+
+async fn harness_with_options(session_header_fallback: bool) -> Harness {
     let upstream_addr = upstream().await;
     let dir = TempDir::new().unwrap();
     let client_id = ClientId::parse("hermes-proxy-test").unwrap();
@@ -150,6 +154,7 @@ async fn harness() -> Harness {
         },
         telegram_shared_bot_token: None,
         limits: LimitsConfig::default(),
+        session_header_fallback,
         clients: vec![profile],
     };
     // The production client is https-only; the local mock upstream speaks http.
@@ -325,6 +330,30 @@ async fn generated_opencode_session_is_stable_within_a_lease() {
     let first: serde_json::Value = serde_json::from_slice(&first.2).unwrap();
     let second: serde_json::Value = serde_json::from_slice(&second.2).unwrap();
     assert_eq!(first["session"], second["session"]);
+}
+
+#[tokio::test]
+async fn session_header_fallback_can_be_disabled() {
+    let harness = harness_with_options(false).await;
+    let token = generate_lease_token();
+    harness
+        .state
+        .leases
+        .insert(lease(&harness, &token, PEER.ip(), "s"));
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/proxy/openai/v1/echo")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, _headers, body) = call(&harness, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let echoed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        echoed["session"], "<missing>",
+        "the opt-out must not synthesize headers"
+    );
 }
 
 #[tokio::test]

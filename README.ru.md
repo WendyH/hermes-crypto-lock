@@ -143,11 +143,11 @@ bash install-hcl-client.sh --join "hcl://join/..."
 
 ## Статус
 
-- Версия `2.0.0`: один бинарь `hcl`, конфигурация TOML, одноразовый код
+- Версия `2.2.0`: один бинарь `hcl`, конфигурация TOML, одноразовый код
   подключения и вход по одобрению. Сервер — Linux x86_64, клиенты — Linux и
   Windows x86_64.
-- 238 тестов в шести крейтах плюс тесты команды `/hcl`; `cargo audit` —
-  блокирующая проверка CI.
+- 266 тестов в воркспейсе, unit-тесты OpenCode relay и тесты команды `/hcl`;
+  `cargo audit` — блокирующая проверка CI.
 - Полный цикл с живым Telegram-ботом прогоняется при каждом релизе; в
   репозитории нет воспроизводимого лога. Прогоните
   [приёмку](docs/internal/acceptance.md) на своём боте перед промышленным
@@ -164,6 +164,7 @@ bash install-hcl-client.sh --join "hcl://join/..."
 | `crates/vault-client` | одноразовая выдача, broker, `--token` / `--secrets` |
 | `crates/telegram-gateway` | канал одобрения |
 | `integrations/hermes` | плагин Hermes |
+| `integrations/opencode` | loopback relay для OpenCode V2 |
 | `deploy/` | установщики, примеры, systemd-юниты |
 | `specs/` | нормативные спеки API, конфигурации, криптографии и приёмки |
 

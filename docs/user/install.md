@@ -39,8 +39,8 @@
 
 ```bash
 # из релизного tar.gz
-tar -xzf hermes-crypto-lock-2.0.0-x86_64-unknown-linux-gnu.tar.gz
-./hermes-crypto-lock-2.0.0/bin/hcl install --install-self --join "hcl://join/…"
+tar -xzf hermes-crypto-lock-2.2.0-x86_64-unknown-linux-gnu.tar.gz
+./hermes-crypto-lock-2.2.0/bin/hcl install --install-self --join "hcl://join/…"
 ```
 
 Вход по одобрению: те же флаги `--server`, `--client-id`, `--pin`, `--ca`.
@@ -80,6 +80,39 @@ hcl token --provider <route>
 `doctor` — все пункты `ok`; `status` — `lease: active` и `broker.running: true`
 с ненулевым `pid`; `token` — JSON с `access_token` и `expires_in` (сам токен
 никуда не печатайте).
+
+## OpenCode
+
+OpenCode CLI и Desktop подключаются к HCL через loopback-relay из релизного
+архива: `integrations/opencode/hcl-lease-plugin`. Установите Node.js 20+,
+скопируйте каталог плагина в любое постоянное место и добавьте его в
+`opencode.jsonc` вместе с провайдером `hcl`:
+
+```jsonc
+{
+  "providers": {
+    "hcl": {
+      "name": "HCL",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:38999/v1",
+        "apiKey": "hcl"
+      }
+    }
+  },
+  "plugins": ["<ABS_PATH>/integrations/opencode/hcl-lease-plugin"]
+}
+```
+
+Relay сам читает `server`, `pin` и `provider` из `client.toml`, проверяет SPKI
+pin и берёт лиз на каждый запрос. Отдельные переменные окружения не нужны.
+Ключ провайдера остаётся на сервере; `apiKey: "hcl"` — заглушка. Подробности и
+таблица env — в README плагина.
+
+Если у клиента два маршрута и одна модель есть в обоих, выбирайте её в Telegram
+полным id маршрута: `/model commandcode/deepseek-v4.1-flash` (или добавьте
+`--provider hcl-commandcode`). Сервер сам разведёт квалифицированные id по
+маршрутам; явный выбор `/model` имеет приоритет над авто-fallback сессии.
 
 ## Обновление
 

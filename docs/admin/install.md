@@ -8,8 +8,8 @@
 
 | Файл | Назначение |
 | --- | --- |
-| `hermes-crypto-lock-<ver>-x86_64-unknown-linux-gnu.tar.gz` | `bin/hcl`, `bin/hcl-server`, `bin/vault-client`, `deploy/` — сервер и клиент для Linux |
-| `hermes-crypto-lock-<ver>-x86_64-pc-windows-msvc.zip` | `bin\hcl.exe`, `bin\vault-client.exe`, плагин Hermes, `deploy\` — клиент для Windows |
+| `hermes-crypto-lock-<ver>-x86_64-unknown-linux-gnu.tar.gz` | `bin/hcl`, `bin/hcl-server`, `bin/vault-client`, `deploy/`, плагин OpenCode — сервер и клиент для Linux |
+| `hermes-crypto-lock-<ver>-x86_64-pc-windows-msvc.zip` | `bin\hcl.exe`, `bin\vault-client.exe`, плагины Hermes и OpenCode, `deploy\` — клиент для Windows |
 | `install.sh` | установка сервера одной командой (Linux, root) |
 | `install-hcl.ps1` | установка клиента (Windows, без администратора) |
 | `install-hcl-client.sh` | установка клиента (Linux, systemd-user) |
@@ -25,7 +25,8 @@ Visual C++ Redistributable не нужны.
   или выданный вашим CA / Let's Encrypt;
 - бот Telegram от [@BotFather](https://t.me/BotFather) и числовой `chat_id`
   владельца;
-- клиент: Windows 10/11 или Linux x86_64, Hermes Agent 0.22.7+.
+- клиент: Windows 10/11 или Linux x86_64, Hermes Agent 0.22.7+; для
+  OpenCode 2.4.3+ дополнительно Node.js 20+.
 
 ## Сервер
 
@@ -89,6 +90,28 @@ sudo -u hermes-crypto-lock hcl server secret set COMMANDCODE_API_KEY
 `--kind direct` кладёт секрет в direct-набор. `hcl server secret ls` показывает
 только имена. Секреты остаются в волте сервера: клиенты получают доступ к
 прокси, а не сам ключ.
+
+### Модели, `models_source` и одинаковые имена
+
+Провайдер с `models_source = "catalog"` или `"merge"` отвечает на
+`GET <path_prefix>models` локально из каталога клиента. Если одна и та же
+`id` модели объявлена на двух маршрутах (например `commandcode` и
+`opencode-go`), сервер отдаёт обе записи как `<route>/<id>` и сохраняет
+исходную `id` в поле `model_id`; `hcl write-hermes-config` пишет такой ключ
+провайдеру и подписывает модель как `commandcode · deepseek-v4.1-flash`.
+После обновления сервера перезапустите `hcl write-hermes-config` и
+`hermes gateway restart`, чтобы новый список попал в Telegram.
+В Telegram выбирайте её полным id: `/model commandcode/deepseek-v4.1-flash`
+(или добавьте `--provider hcl-commandcode`) — явный выбор сессии имеет
+приоритет над авто-fallback. Запрос с квалифицированной id уходит только на
+свой маршрут и заменяется на `upstream_model`/исходную id; старые клиенты с
+голой id на своём маршруте продолжают работать. `default_model` при коллизии
+должен быть в форме `<route>/<id>`.
+
+Go-шлюз OpenCode требует заголовок `x-opencode-session`. Начиная с `2.1.1`
+сервер сам подставляет стабильное в пределах лиза значение, если клиент его
+не прислал (клиентский заголовок не меняется; генерация видна в логе на
+`debug`). Отключается опцией `session_header_fallback = false` в `[server]`.
 
 ## Клиенты
 
@@ -161,3 +184,5 @@ sudo userdel hermes-crypto-lock
 | карточка не приходит | неверный токен бота или бот не начат | `journalctl -u hcl`, начать диалог с ботом |
 | клиент не подключается после `client rotate` | старый токен в `client.toml` | повторить `hcl install --join` с новым кодом |
 | сервис не стартует после правки конфига | конфиг не прошёл валидацию | `hcl server config validate`, исправить, затем `systemctl start` |
+| `400 Request is missing x-opencode-session` | сервер старше `2.1.1` или `session_header_fallback = false` | обновить сервер, включить fallback или слать заголовок из relay |
+| `/model` попал не в тот провайдер | одинаковая `id` модели на двух маршрутах | выбрать `/model <route>/<model>`; сервер `2.2.0+` отдаёт такие id в каталоге |

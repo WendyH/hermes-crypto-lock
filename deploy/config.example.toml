@@ -9,6 +9,7 @@ listen = "0.0.0.0:9443"
 url = "https://hcl.example.com:9443"   # public URL; clients must reach it
 state_dir = "/var/lib/hermes-crypto-lock"
 log = "info"                           # trace|debug|info|warn|error
+session_header_fallback = true         # fill missing x-opencode-session (default true)
 
 [tls]
 mode = "files"                         # "auto": self-signed; "files": your cert

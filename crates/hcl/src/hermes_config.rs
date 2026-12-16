@@ -121,8 +121,13 @@ impl Plan {
 }
 
 struct CatalogModel {
+    /// Key exposed in the catalog: bare `id`, or `<route>/<id>` when the same
+    /// id is declared by more than one route.
     id: String,
+    /// Original catalog id when `id` is provider-qualified.
+    model_id: Option<String>,
     route: String,
+    qualified: bool,
     display_name: Option<String>,
     api_mode: Option<String>,
     context_length: u64,
@@ -192,7 +197,9 @@ fn parse_model(value: &Json) -> Result<CatalogModel, Error> {
         .unwrap_or(!levels.is_empty());
     Ok(CatalogModel {
         id,
+        model_id: text(value, "model_id"),
         route,
+        qualified: flag(value, "qualified"),
         display_name: text(value, "display_name"),
         api_mode: text(value, "api_mode"),
         context_length,
@@ -226,7 +233,7 @@ fn parse_catalog(document: &Json) -> Result<Catalog, Error> {
             routes.insert(name, base_url.trim_end_matches('/').to_string());
         }
     }
-    let models = document
+    let mut models = document
         .get("models")
         .and_then(Json::as_array)
         .map(|models| {
@@ -237,6 +244,29 @@ fn parse_catalog(document: &Json) -> Result<Catalog, Error> {
         })
         .transpose()?
         .unwrap_or_default();
+    // Defensive: older servers sent the same bare id on two routes. Qualify
+    // those here too, so the generated Hermes keys stay unique.
+    let originals: Vec<(String, String)> = models
+        .iter()
+        .map(|model| (model.id.clone(), model.route.clone()))
+        .collect();
+    for index in 0..models.len() {
+        if models[index].qualified {
+            continue;
+        }
+        let (id, route) = &originals[index];
+        let shared = originals
+            .iter()
+            .enumerate()
+            .any(|(other, (other_id, other_route))| {
+                other != index && other_id == id && other_route != route
+            });
+        if shared {
+            models[index].model_id = Some(id.clone());
+            models[index].id = format!("{route}/{id}");
+            models[index].qualified = true;
+        }
+    }
     Ok(Catalog {
         label,
         default_model: text(document, "default_model"),
@@ -376,7 +406,17 @@ fn provider_entry(
     let mut model_map = Mapping::new();
     for model in models {
         let mut fields = Mapping::new();
-        if let Some(display) = &model.display_name {
+        if model.qualified {
+            // Qualified ids are already unique across providers; keep the
+            // provider visible in human-facing lists (`/model`) as well, so a
+            // picker cannot show two identical rows.
+            let bare = model.model_id.as_deref().unwrap_or(&model.id);
+            let shown = model.display_name.as_deref().unwrap_or(bare);
+            fields.insert(
+                key("name"),
+                Value::String(format!("{} · {}", model.route, shown)),
+            );
+        } else if let Some(display) = &model.display_name {
             fields.insert(key("name"), Value::String(display.clone()));
         }
         fields.insert(
@@ -1254,6 +1294,97 @@ ui:
         assert!(line_ending(Some(&crlf)) == "\r\n");
         assert!(line_ending(Some("a: b\n")) == "\n");
         assert!(line_ending(None) == "\n");
+    }
+
+    #[test]
+    fn qualified_duplicate_models_stay_distinguishable_in_hermes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut doc = document();
+        doc["default_model"] = serde_json::json!("openai/gpt-6-sol");
+        let models = doc["models"].as_array_mut().unwrap();
+        models[0]["id"] = serde_json::json!("openai/gpt-6-sol");
+        models[0]["model_id"] = serde_json::json!("gpt-6-sol");
+        models[0]["qualified"] = serde_json::json!(true);
+        let mut duplicate = models[0].clone();
+        duplicate["id"] = serde_json::json!("anthropic/gpt-6-sol");
+        duplicate["route"] = serde_json::json!("anthropic");
+        duplicate["display_name"] = serde_json::json!("GPT-6 Sol (Anthropic)");
+        models.push(duplicate);
+
+        let built = plan(None, &doc, &options(dir.path(), false)).unwrap();
+        let root = parse(&built.text);
+        assert_eq!(
+            at(
+                &root,
+                &[
+                    "providers",
+                    "hcl-openai",
+                    "models",
+                    "openai/gpt-6-sol",
+                    "name"
+                ]
+            )
+            .unwrap()
+            .as_str(),
+            Some("openai · GPT-6 Sol")
+        );
+        assert!(at(&root, &["providers", "hcl-openai", "models", "gpt-6-sol"]).is_none());
+        assert_eq!(
+            at(
+                &root,
+                &[
+                    "providers",
+                    "hcl-anthropic",
+                    "models",
+                    "anthropic/gpt-6-sol",
+                    "name"
+                ]
+            )
+            .unwrap()
+            .as_str(),
+            Some("anthropic · GPT-6 Sol (Anthropic)")
+        );
+        assert_eq!(
+            at(&root, &["model", "provider"]).unwrap().as_str(),
+            Some("hcl-openai")
+        );
+        assert_eq!(
+            at(&root, &["model", "default"]).unwrap().as_str(),
+            Some("openai/gpt-6-sol")
+        );
+    }
+
+    #[test]
+    fn raw_duplicate_ids_are_qualified_on_the_client_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut doc = document();
+        let mut duplicate = doc["models"][0].clone();
+        duplicate["route"] = serde_json::json!("anthropic");
+        doc["models"].as_array_mut().unwrap().push(duplicate);
+        let built = plan(None, &doc, &options(dir.path(), false)).unwrap();
+        let root = parse(&built.text);
+        assert!(at(
+            &root,
+            &[
+                "providers",
+                "hcl-openai",
+                "models",
+                "openai/gpt-6-sol",
+                "name"
+            ]
+        )
+        .is_some());
+        assert!(at(
+            &root,
+            &[
+                "providers",
+                "hcl-anthropic",
+                "models",
+                "anthropic/gpt-6-sol",
+                "name"
+            ]
+        )
+        .is_some());
     }
 
     #[test]

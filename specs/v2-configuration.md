@@ -107,6 +107,7 @@ enabled = true
 | `url` | обязательно | Публичный URL; попадает в join URI и ответы |
 | `state_dir` | `/var/lib/hcl` | Каталог vault'ов и состояния |
 | `log` | `info` | Уровень логов; секреты не логируются никогда |
+| `session_header_fallback` | `true` | Подставлять стабильный `x-opencode-session`, если клиент не прислал его; `false` — прозрачный проброс |
 
 ### Поля `[tls]`
 
@@ -200,9 +201,12 @@ default = "medium"                   # обязан входить в supported
 wire = "extra_body.reasoning"        # reasoning_effort | extra_body.reasoning | extra_body.thinking | none
 ```
 
-Каталог валидируется при загрузке: уникальные `id`, известный `route`, ненулевой
-`context_length`, `default_model` из списка, уровни только из словаря Hermes
-(`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`).
+Каталог валидируется при загрузке: уникальные пары `(id, route)`, известный
+`route`, ненулевой `context_length`, `default_model` из списка (при одинаковой
+`id` на разных маршрутах — в форме `<route>/<id>`), уровни только из словаря
+Hermes (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`).
+Одинаковая `id` на двух маршрутах допустима: клиентам она отдаётся как
+`<route>/<id>` (исходная id — в `model_id`), чтобы выбор модели был однозначен.
 Тело больше `max_inspect_bytes`, не-JSON, без поля `model` или неразбираемое
 форвардится без проверки: валидация никогда не отклоняет запрос, который прошёл бы раньше.
 

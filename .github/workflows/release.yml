@@ -48,7 +48,8 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           root="dist/hermes-crypto-lock-${version}"
-          mkdir -p "$root/bin" "$root/deploy/systemd" "$root/deploy/windows" "$root/integrations/hermes"
+          mkdir -p "$root/bin" "$root/deploy/systemd" "$root/deploy/windows" "$root/integrations/hermes" \
+            "$root/integrations/opencode"
           cp target/release/hcl target/release/hcl-server target/release/vault-client "$root/bin/"
           cp deploy/install.sh deploy/install-hcl.ps1 deploy/install-hcl-client.sh \
              deploy/config.example.toml deploy/README.md "$root/deploy/"
@@ -56,6 +57,8 @@ jobs:
           cp README.md "$root/"
           cp integrations/hermes/secrets_hcl.py integrations/hermes/README.md "$root/integrations/hermes/"
           cp -r integrations/hermes/hcl "$root/integrations/hermes/"
+          cp integrations/opencode/opencode.jsonc.example "$root/integrations/opencode/"
+          cp -r integrations/opencode/hcl-lease-plugin "$root/integrations/opencode/"
           find "$root" -type d -name '__pycache__' -prune -exec rm -rf {} +
           tar -C dist -czf "dist/hermes-crypto-lock-${version}-x86_64-unknown-linux-gnu.tar.gz" \
             "hermes-crypto-lock-${version}"
@@ -103,13 +106,15 @@ jobs:
           $ErrorActionPreference = "Stop"
           $version = $env:GITHUB_REF_NAME -replace '^v',''
           $root = "dist\hermes-crypto-lock-$version"
-          New-Item -ItemType Directory -Force -Path "$root\bin","$root\deploy\windows","$root\integrations\hermes" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$root\bin","$root\deploy\windows","$root\integrations\hermes","$root\integrations\opencode" | Out-Null
           Copy-Item target\release\hcl.exe "$root\bin\"
           Copy-Item target\release\vault-client.exe "$root\bin\"
           Copy-Item deploy\install-hcl.ps1,deploy\install-hcl-client.sh,deploy\README.md "$root\deploy\"
           Copy-Item README.md "$root\"
           Copy-Item integrations\hermes\secrets_hcl.py,integrations\hermes\README.md "$root\integrations\hermes\"
           Copy-Item integrations\hermes\hcl "$root\integrations\hermes\hcl" -Recurse -Force
+          Copy-Item integrations\opencode\opencode.jsonc.example "$root\integrations\opencode\"
+          Copy-Item integrations\opencode\hcl-lease-plugin "$root\integrations\opencode\hcl-lease-plugin" -Recurse -Force
           Get-ChildItem -Path $root -Recurse -Directory -Filter '__pycache__' |
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
           $zip = "dist\hermes-crypto-lock-$version-x86_64-pc-windows-msvc.zip"

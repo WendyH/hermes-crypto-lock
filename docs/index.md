@@ -49,6 +49,7 @@ You run an AI agent and an administrator has already set up the vault server.
 - [Configuration](engineering/configuration.md)
 - [Client CLI and exit codes](engineering/client-cli.md)
 - [Hermes integration](engineering/hermes-integration.md)
+- [OpenCode integration](engineering/integrations/opencode.md)
 - [Development](engineering/development.md)
 - [Testing](engineering/testing.md)
 - [Release process](engineering/release.md)

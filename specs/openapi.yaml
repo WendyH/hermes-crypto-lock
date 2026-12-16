@@ -281,7 +281,9 @@ paths:
         `reject_unknown_models`, маршруты (`name`, `base_url`, `path_prefix`,
         `models_source`) и модели (`id`, `route`, `upstream_model`,
         `display_name`, `api_mode`, `context_length`, `max_output_tokens`,
-        `capabilities`, `thinking`).
+        `capabilities`, `thinking`; у модели с одинаковой `id` на двух маршрутах
+        `id` имеет форму `<route>/<id>`, добавлены `model_id` (исходная id) и
+        `qualified: true`.
         Аутентификация — тем же lease-токеном, что и прокси: отзыв в Telegram
         убирает и каталог. Ни значения секрета, ни имени ключа vault в ответе нет.
         Пустой `models` — валидный ответ (каталог не задан).
@@ -338,6 +340,10 @@ paths:
                       properties:
                         id:
                           type: string
+                        model_id:
+                          type: string
+                        qualified:
+                          type: boolean
                         route:
                           type: string
                         upstream_model:

@@ -107,6 +107,7 @@ fn fixture() -> Fixture {
         },
         telegram_shared_bot_token: Some(SecretString::from("123:shared".to_string())),
         limits: LimitsConfig::default(),
+        session_header_fallback: true,
         clients: vec![profile],
     };
     let state = AppState::new(

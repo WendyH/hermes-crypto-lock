@@ -148,10 +148,10 @@ two approvals in Telegram, then `hcl doctor`. Details:
 
 ## Status
 
-- Version `2.0.0`: one `hcl` binary, TOML configuration, single-use enrollment
+- Version `2.2.0`: one `hcl` binary, TOML configuration, single-use enrollment
   and device login. Linux x86_64 server; Linux and Windows x86_64 clients.
-- 238 tests across six crates, plus the `/hcl` chat-command tests; `cargo audit`
-  is a blocking CI gate.
+- 266 tests across the workspace, the OpenCode relay unit tests and the `/hcl`
+  chat-command tests; `cargo audit` is a blocking CI gate.
 - End-to-end approval with a real Telegram bot is exercised on every release by
   the maintainer; there is no reproducible transcript in this repository. Run
   the [acceptance check](docs/internal/acceptance.md) on your own bot before a
@@ -168,6 +168,7 @@ two approvals in Telegram, then `hcl doctor`. Details:
 | `crates/vault-client` | one-shot delivery, broker, `--token` / `--secrets` |
 | `crates/telegram-gateway` | approval channel |
 | `integrations/hermes` | Hermes secret-source plugin |
+| `integrations/opencode` | OpenCode V2 loopback relay plugin |
 | `deploy/` | installers, examples, systemd units |
 | `specs/` | normative API, config, crypto and acceptance specs |
 

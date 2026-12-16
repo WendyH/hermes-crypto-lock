@@ -53,6 +53,11 @@ pub struct ServerSection {
     pub state_dir: PathBuf,
     #[serde(default = "default_log")]
     pub log: String,
+    /// Fill a missing `x-opencode-session` on proxied requests with a
+    /// lease-stable value. Default true; false restores blind pass-through for
+    /// deployments that must not add headers of this kind.
+    #[serde(default = "default_true")]
+    pub session_header_fallback: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -584,6 +589,7 @@ impl ServerFile {
             tls,
             telegram_shared_bot_token: Some(SecretString::from(bot_token)),
             message_language: self.telegram.language,
+            session_header_fallback: self.server.session_header_fallback,
             limits: LimitsConfig {
                 init_per_minute_per_client: self.limits.leases_per_minute_per_client,
                 status_per_minute_per_client: 60,
@@ -905,6 +911,18 @@ mod tests {
             format!("{err}").contains("chain_ttl_seconds"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn session_header_fallback_defaults_true_and_can_be_disabled() {
+        std::env::set_var("HCL_TEST_BOT_TOKEN", "123:abc");
+        let file = sample();
+        assert!(file.server.session_header_fallback);
+        assert!(file.to_internal().unwrap().session_header_fallback);
+
+        let mut disabled = sample();
+        disabled.server.session_header_fallback = false;
+        assert!(!disabled.to_internal().unwrap().session_header_fallback);
     }
 
     fn sample() -> ServerFile {

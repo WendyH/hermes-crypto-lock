@@ -831,6 +831,7 @@ mod tests {
             },
             telegram_shared_bot_token: None,
             limits: LimitsConfig::default(),
+            session_header_fallback: true,
             clients,
         }
     }

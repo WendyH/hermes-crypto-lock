@@ -16,6 +16,7 @@ listen = "0.0.0.0:9443"
 url = "https://hcl.example.com:9443"
 state_dir = "/var/lib/hermes-crypto-lock"
 log = "info"
+session_header_fallback = true                   # fill missing x-opencode-session (default true)
 
 [tls]
 mode = "files"                                   # "auto" (self-signed) | "files"
@@ -69,6 +70,18 @@ chain, and the approval card shows that horizon.
 `upstream` must not include `path_prefix`; the prefix is appended when the proxy
 builds the request. A provider's `secret` is the **name** of a vault secret, not
 the value.
+
+`session_header_fallback = true` (the default) makes the proxy attach a
+lease-stable UUID in `x-opencode-session` when a client omitted the header; an
+explicit client header is forwarded untouched. Set it to `false` to disable the
+fallback.
+
+A client catalog may declare the same `models[].id` on two different routes: the
+server exposes colliding entries as `<route>/<id>` (with the bare id in
+`model_id`) and `hcl write-hermes-config` uses that qualified key and displays
+the route (`commandcode · <model>`) so `/model` is unambiguous. `default_model`
+must use the qualified form when the bare id collides. The same id twice on one
+route is still rejected.
 
 ## `client.toml` (client)
 
