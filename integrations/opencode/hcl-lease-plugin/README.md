@@ -5,7 +5,9 @@ real provider key stays on the server; OpenCode sees a placeholder `apiKey` and 
 short-lived `hcl_lease_…` token.
 
 Tested with OpenCode **2.4.3**. It relies on the V2 `plugins` key and a loopback
-relay; newer releases may change the plugin API.
+relay; newer releases may change the plugin API. Plugin version **1.2.5** (and
+newer) sends the `x-opencode-session` header; the `1.2.5` server also fills it
+for older copies of this relay.
 
 ## How it works
 
@@ -25,6 +27,13 @@ OpenCode → http://127.0.0.1:38999/v1 → relay
 The relay binds to `127.0.0.1` only and does not cache the lease: every request
 asks the broker, so revocation takes effect immediately.
 
+`x-opencode-session` is generated **once per relay process** (not per request)
+and reused for every call and retry of that OpenCode session. A fresh UUID per
+request would make the gateway route each call separately and defeat its
+cache. If OpenCode sends its own header it is preserved; `HCL_OPENCODE_SESSION`
+pins a value across restarts. With an older relay the `1.2.5+` server derives a
+lease-stable value instead of returning `400`.
+
 ## Requirements
 
 - OpenCode 2.4.3 with the V2 `plugins` key.
@@ -43,7 +52,7 @@ asks the broker, so revocation takes effect immediately.
 | `HCL_CA_FILE` | private CA only | platform roots |
 | `HCL_VAULT_ROUTE` | no | `opencode` |
 | `HCL_RELAY_PORT` | no | `38999` |
-| `HCL_OPENCODE_SESSION` | no | `hcl-<uuid>` per process |
+| `HCL_OPENCODE_SESSION` | no | UUID, generated once per relay process |
 | `HCL_LEASE_DEBUG` | no | unset; `1` logs metadata only |
 
 `HCL_RELAY_PORT` must match `providers.hcl.settings.baseURL`.
@@ -97,3 +106,6 @@ Use the plugin directory, not a single file:
 - Port 38999 busy: the relay may treat an existing listener as its own. Stop the
   other process or change both `HCL_RELAY_PORT` and `baseURL`.
 - `500 HCL_SERVER_URL is not set`: export it where OpenCode starts.
+- `400 Request is missing x-opencode-session`: update the relay (1.2.5+) and the
+  server (1.2.5+), then restart OpenCode. On 1.2.5+ the server also fills the
+  header for older relays, so this means an older server is still deployed.

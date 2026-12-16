@@ -3,6 +3,11 @@ target/
 __pycache__/
 *.py[cod]
 dist/
+# The OpenCode plugin entry point is the implementation, not build output:
+# keep it in the repository so `plugins: ["<repo>/integrations/opencode/hcl-lease-plugin"]`
+# works after a plain clone.
+!integrations/opencode/hcl-lease-plugin/dist/
+!integrations/opencode/hcl-lease-plugin/dist/index.js
 .env
 *.log
 .DS_Store

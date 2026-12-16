@@ -13,7 +13,7 @@ The server is a Linux systemd service. The client runs on Linux and Windows.
 
 ## Versions
 
-- Workspace version: `1.2.3`.
+- Workspace version: `1.2.5`.
 - Wire schema: `schema_version: 1`.
 - API (OpenAPI): `1.2.0` — `GET /api/v1/models` (1.1.0) and the
   `model_not_in_catalog` error code (1.2.0) were added additively; every 1.0.0
@@ -25,8 +25,10 @@ The server is a Linux systemd service. The client runs on Linux and Windows.
   restores the blind pass-through. A v2 file is not readable by a 1.2.0 server,
   so keep a v1 copy before downgrading.
 - Vault format: `HCL1`, `format_version: 1`.
-- Hermes plugin: `1.2.0`, `requires_hermes >= 0.22.7`.
-- OpenCode relay: tested with OpenCode 2.4.3, Node 20+.
+- Hermes plugin: `1.2.5`, `requires_hermes >= 0.22.7`.
+- OpenCode relay: tested with OpenCode 2.4.3, Node 20+; since `1.2.5` it sends
+  a stable `x-opencode-session` per relay process. The `1.2.5` server also fills
+  the header for older clients, so older relays keep working.
 - ThinkRail: tested with 0.5.0 / pi 1.6.1 / Bun 1.4.4 on Windows.
 
 A change to the envelope schema, the `HCL1` layout or the API that breaks a

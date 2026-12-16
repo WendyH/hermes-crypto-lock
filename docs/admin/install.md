@@ -35,7 +35,7 @@ Linux; бинарник Windows статический — OpenSSL и Visual C++
 Репозиторий публичный, токен не нужен. Скачайте установщик через `gh`:
 
 ```bash
-gh release download v1.2.3 -R WendyH/hermes-crypto-lock \
+gh release download v1.2.5 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p install-client.sh -p install-client.ps1 \
   -p install-helpers.ps1 -p SHA256SUMS
 ```
@@ -49,11 +49,11 @@ gh release download v1.2.3 -R WendyH/hermes-crypto-lock \
 ### Быстрая установка
 
 ```bash
-gh release download v1.2.3 -R WendyH/hermes-crypto-lock \
+gh release download v1.2.5 -R WendyH/hermes-crypto-lock \
   -p install-server.sh -p SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 
-sudo bash install-server.sh --version 1.2.3
+sudo bash install-server.sh --version 1.2.5
 ```
 
 Скрипт идемпотентен:
@@ -75,7 +75,7 @@ sudo bash install-server.sh --version 1.2.3
 
 ```bash
 cargo build --release -p vault-server -p vault-client
-sudo bash deploy/install-server.sh --binary-dir target/release --version 1.2.3
+sudo bash deploy/install-server.sh --binary-dir target/release --version 1.2.5
 ```
 
 ### Настройка
@@ -245,10 +245,16 @@ proxy_routes:
 Ключ кладётся скрыто: `hcl-server ... vault set --client <id> --proxy OPENCODE_GO_KEY`.
 Клиент обращается к `https://<server>/proxy/opencode/v1/chat/completions` и
 должен передавать свой `key_cmd` (`vault-client --token --route opencode ...`).
-Go-шлюз требует стабильный заголовок `x-opencode-session`; Hermes версии
-`>=0.21.6` отправляет его сам. Прямые `curl`-запросы с произвольным session-id
-могут получить `400` от шлюза провайдера — это не ошибка HCL. Список моделей
-проверяется так: `curl -H "x-hcl-lease-token: <access_token>" .../v1/models`.
+
+Go-шлюз требует стабильный `x-opencode-session` и без него отвечает
+`400 Request is missing x-opencode-session`. Начиная с `1.2.5` сервер подставляет
+его сам, если клиент заголовок не прислал: значение детерминировано от
+`client_id` и лизы, поэтому одинаково для всех запросов и ретраев одной лизы
+(в журнале — `DEBUG`, если сработал fallback). OpenCode relay `1.2.5+`
+присылает заголовок сам; старые relay и остальные клиенты (Hermes, прямой
+`curl`) защищены серверным fallback, а присланное клиентом значение
+проксируется без изменений. Поэтому и прямой `curl` без заголовка работает;
+проверка каталога — `curl -H "x-hcl-lease-token: <access_token>" .../v1/models`.
 
 Проверка и запуск:
 
@@ -268,8 +274,8 @@ curl -s https://vault.example.com:8443/api/v1/health
 ### Обновление
 
 ```bash
-gh release download v1.2.3 -R WendyH/hermes-crypto-lock -p install-server.sh
-sudo bash install-server.sh --version 1.2.3
+gh release download v1.2.5 -R WendyH/hermes-crypto-lock -p install-server.sh
+sudo bash install-server.sh --version 1.2.5
 sudo systemctl restart hcl-server
 ```
 
@@ -292,7 +298,7 @@ sudo userdel hermes-crypto-lock 2>/dev/null || true
 ## Клиент Linux
 
 ```bash
-gh release download v1.2.3 -R WendyH/hermes-crypto-lock -p install-client.sh
+gh release download v1.2.5 -R WendyH/hermes-crypto-lock -p install-client.sh
 sudo bash install-client.sh --broker --user "$USER"
 ```
 
@@ -417,7 +423,7 @@ powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.gi
 Офлайн-установка:
 
 ```powershell
-.\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.2.3-x86_64-pc-windows-msvc.zip
+.\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.2.5-x86_64-pc-windows-msvc.zip
 ```
 
 Для установки в пользовательский каталог без прав администратора (это теперь

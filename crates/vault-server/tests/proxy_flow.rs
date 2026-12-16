@@ -58,11 +58,18 @@ async fn upstream() -> SocketAddr {
                     .unwrap_or("<missing>")
                     .to_string();
                 let lease_header = parts.headers.contains_key("x-hcl-lease-token");
+                let session = parts
+                    .headers
+                    .get("x-opencode-session")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("<missing>")
+                    .to_string();
                 Json(serde_json::json!({
                     "method": parts.method.as_str(),
                     "uri": parts.uri.to_string(),
                     "authorization": auth,
                     "lease_header": lease_header,
+                    "session": session,
                     "body": String::from_utf8_lossy(&body),
                 }))
             }),
@@ -221,6 +228,95 @@ async fn injects_the_secret_and_preserves_path_and_query() {
     assert_eq!(echoed["authorization"], "Bearer sk-openai-proxy");
     assert_eq!(echoed["lease_header"], false);
     assert_eq!(echoed["body"], r#"{"input":"hi"}"#);
+}
+
+#[tokio::test]
+async fn fills_a_missing_opencode_session_before_the_upstream() {
+    let harness = harness().await;
+    let token = generate_lease_token();
+    harness
+        .state
+        .leases
+        .insert(lease(&harness, &token, PEER.ip(), "s"));
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/proxy/openai/v1/echo")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, _headers, body) = call(&harness, request).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "body: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let echoed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let session = echoed["session"].as_str().unwrap();
+    assert_ne!(session, "<missing>", "server must add the header");
+    assert_eq!(session.len(), 36);
+}
+
+#[tokio::test]
+async fn preserves_the_client_opencode_session_verbatim() {
+    let harness = harness().await;
+    let token = generate_lease_token();
+    harness
+        .state
+        .leases
+        .insert(lease(&harness, &token, PEER.ip(), "s"));
+
+    // Mixed case proves the presence check is case-insensitive; the value must
+    // reach the upstream unchanged.
+    let request = Request::builder()
+        .method("POST")
+        .uri("/proxy/openai/v1/echo")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("X-OpenCode-Session", "client-session-42")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _headers, body) = call(&harness, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let echoed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(echoed["session"], "client-session-42");
+}
+
+#[tokio::test]
+async fn generated_opencode_session_is_stable_within_a_lease() {
+    let harness = harness().await;
+    let token = generate_lease_token();
+    harness
+        .state
+        .leases
+        .insert(lease(&harness, &token, PEER.ip(), "s"));
+
+    let first = call(
+        &harness,
+        Request::builder()
+            .method("POST")
+            .uri("/proxy/openai/v1/echo")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let second = call(
+        &harness,
+        Request::builder()
+            .method("POST")
+            .uri("/proxy/openai/v1/echo")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+
+    assert_eq!(first.0, StatusCode::OK);
+    assert_eq!(second.0, StatusCode::OK);
+    let first: serde_json::Value = serde_json::from_slice(&first.2).unwrap();
+    let second: serde_json::Value = serde_json::from_slice(&second.2).unwrap();
+    assert_eq!(first["session"], second["session"]);
 }
 
 #[tokio::test]

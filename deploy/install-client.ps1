@@ -5,8 +5,8 @@
 #   powershell -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/WendyH/hermes-crypto-lock/main/deploy/install-client.ps1 -OutFile $env:TEMP\hcl-install.ps1; & $env:TEMP\hcl-install.ps1"
 #
 # Or run the file directly:
-#   .\install-client.ps1 -Version 1.2.4 -RegisterBroker
-#   .\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.2.4-x86_64-pc-windows-msvc.zip
+#   .\install-client.ps1 -Version 1.2.5 -RegisterBroker
+#   .\install-client.ps1 -SourceZip .\hermes-crypto-lock-1.2.5-x86_64-pc-windows-msvc.zip
 #
 # Defaults are per-user (%LOCALAPPDATA%). Run elevated only for -Dest under
 # Program Files / -ConfigDir under ProgramData, which installs the broker as a
@@ -50,7 +50,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Repo = if ($env:HCL_REPO) { $env:HCL_REPO } else { "WendyH/hermes-crypto-lock" }
-if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "1.2.4" }
+if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "1.2.5" }
 
 function Write-Step([string]$Text) { Write-Host "==> $Text" }
 function Test-Admin {

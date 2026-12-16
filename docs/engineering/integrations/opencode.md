@@ -5,7 +5,8 @@ Use OpenCode CLI or Desktop through the HCL proxy. OpenCode sees a placeholder
 
 Tested with OpenCode **2.4.3**. Newer V2 builds may work but are not guaranteed;
 OpenCode 2.4.3 removed the V1 `chat.headers` hook, which is why this is a relay
-and not a header hook.
+and not a header hook. Plugin version **1.2.5** and newer send the
+`x-opencode-session` header; the `1.2.5` server also fills it for older relays.
 
 ## Requirements
 
@@ -26,7 +27,7 @@ and not a header hook.
 | `HCL_CA_FILE` | only for a private CA | platform roots |
 | `HCL_VAULT_ROUTE` | no | `opencode` |
 | `HCL_RELAY_PORT` | no | `38999` |
-| `HCL_OPENCODE_SESSION` | no | `hcl-<uuid>` per process |
+| `HCL_OPENCODE_SESSION` | no | UUID, generated once per relay process |
 | `HCL_LEASE_DEBUG` | no | unset; `1` logs metadata only |
 
 `HCL_RELAY_PORT` must match `providers.hcl.settings.baseURL`.
@@ -77,6 +78,13 @@ The relay binds to `127.0.0.1` only and does not cache the lease. A revoked leas
 fails on the next request; a newly approved session works without restarting
 OpenCode.
 
+The relay generates `x-opencode-session` once per process and reuses it for
+every request and retry of that OpenCode session; a fresh UUID per request would
+split the gateway's routing and cache. An incoming header from OpenCode is
+preserved unchanged. `HCL_OPENCODE_SESSION` pins the value if you need the same
+id across restarts. With an older relay the `1.2.5+` server derives a stable
+value from the lease instead of failing with `400`.
+
 ## Failure behaviour
 
 | Condition | Result |
@@ -108,6 +116,10 @@ OpenCode.
   `baseURL` together.
 - `500 HCL_SERVER_URL is not set`: export it in the environment that starts
   OpenCode, not only in an interactive shell.
+- `400 Request is missing x-opencode-session` from the provider: update the
+  relay (1.2.5+) and/or the server (1.2.5+); restart OpenCode so the updated
+  plugin is loaded. A proxied request without the header is filled by the server
+  on 1.2.5+, so this error means an older server is still running.
 
 ## Rollback
 

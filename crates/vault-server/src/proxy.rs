@@ -19,13 +19,16 @@ use futures_util::StreamExt;
 use hcl_config::ModelsSource;
 use hcl_core::token::hash_lease_token;
 use secrecy::ExposeSecret;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::error::{ApiError, RequestContext};
 use crate::lease::{LeaseCheck, LeaseRecord};
 use crate::state::AppState;
 
 const REVOKE_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// The OpenCode Go gateway routes requests by this header and answers
+/// `400 Request is missing x-opencode-session` without it.
+const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
 const HOP_BY_HOP: &[&str] = &[
     "connection",
     "keep-alive",
@@ -162,7 +165,32 @@ async fn proxy_request(
         ApiError::internal(&ctx)
     })?;
 
-    let upstream_headers = outbound_headers(&parts.headers, &route.inject_header, injected, &ctx)?;
+    let mut upstream_headers =
+        outbound_headers(&parts.headers, &route.inject_header, injected, &ctx)?;
+    // Older clients (and plain curl) do not send `x-opencode-session`, and the
+    // upstream Go gateway rejects such requests with HTTP 400. Fill the gap with
+    // a lease-stable value; a header supplied by the client is never replaced.
+    // The second check keeps a route whose `inject_header` happens to be
+    // `x-opencode-session` from losing its injected secret.
+    if !parts.headers.contains_key(OPENCODE_SESSION_HEADER)
+        && !upstream_headers.contains_key(OPENCODE_SESSION_HEADER)
+    {
+        let session = lease_session_id(&lease);
+        let value = HeaderValue::from_str(&session).map_err(|err| {
+            error!(
+                ?err,
+                "derived x-opencode-session is not a valid header value"
+            );
+            ApiError::internal(&ctx)
+        })?;
+        upstream_headers.insert(HeaderName::from_static(OPENCODE_SESSION_HEADER), value);
+        debug!(
+            client_id = %lease.client_id,
+            route = %route_name,
+            session = %session,
+            "x-opencode-session is missing; generated a lease-stable value"
+        );
+    }
     // Phase 3: when the catalog governs this route, the top-level `model` is
     // checked against it (and mapped to `upstream_model` when they differ). Every
     // other body is forwarded untouched; a body over the budget is fail-open.
@@ -241,6 +269,48 @@ pub(crate) fn lease_token(headers: &HeaderMap) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Stable `x-opencode-session` value used when the client did not send one.
+///
+/// The OpenCode Go gateway routes requests by this value, so it must not change
+/// between requests of one lease: a random UUID per request would split the
+/// stream across backends and defeat the gateway cache. The scheme is:
+///
+/// ```text
+/// first 16 bytes of BLAKE3("hcl/opencode-session/v1" || 0x00 || client_id || 0x00 || lease_token_hash)
+/// ```
+///
+/// The lease token hash is the lease id, so every request (including retries)
+/// made with the same lease gets the same value, and a new lease gets a new one.
+/// Version/variant bits are set to look like a name-based UUID (v5) because the
+/// gateway expects an ordinary session identifier. A client-supplied header is
+/// forwarded untouched and this derivation is skipped.
+fn lease_session_id(lease: &LeaseRecord) -> String {
+    use std::fmt::Write as _;
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"hcl/opencode-session/v1");
+    hasher.update(b"\0");
+    hasher.update(lease.client_id.as_str().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(&lease.token_hash);
+
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest.as_bytes()[..16]);
+    // RFC 4122: name-based version (5) and the RFC variant.
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+    let mut out = String::with_capacity(36);
+    for (index, byte) in bytes.iter().enumerate() {
+        if matches!(index, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 fn normalize_path(raw: &str, ctx: &RequestContext) -> Result<String, ApiError> {
@@ -363,7 +433,54 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::path_matches_prefix;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::AtomicBool;
+
+    use chrono::Utc;
+    use hcl_core::ids::{ApprovalRef, ClientId};
+
+    use super::{lease_session_id, path_matches_prefix};
+    use crate::lease::LeaseRecord;
+
+    fn lease(client_id: &str, token: &str) -> LeaseRecord {
+        LeaseRecord {
+            client_id: ClientId::parse(client_id).unwrap(),
+            approval_ref: ApprovalRef::generate(),
+            peer_ip: "203.0.113.9".parse().unwrap(),
+            bind_to_ip: false,
+            expires_at: Utc::now() + chrono::Duration::minutes(10),
+            revoked: AtomicBool::new(false),
+            proxy_secrets: BTreeMap::new(),
+            token_hash: hcl_core::token::hash_lease_token(token),
+        }
+    }
+
+    #[test]
+    fn derived_session_is_stable_for_one_lease() {
+        let lease = lease("hermes-win-prod-01", "hcl_lease_test_a");
+        let first = lease_session_id(&lease);
+        let second = lease_session_id(&lease);
+        assert_eq!(first, second, "same lease must reuse the same session id");
+        assert_eq!(first.len(), 36);
+        assert_eq!(&first[8..9], "-");
+        assert_eq!(&first[13..14], "-");
+        assert_eq!(&first[18..19], "-");
+        assert_eq!(&first[23..24], "-");
+        assert_eq!(&first[14..15], "5", "name-based UUID version nibble");
+        assert!(
+            matches!(&first[19..20], "8" | "9" | "a" | "b"),
+            "RFC 4122 variant nibble"
+        );
+    }
+
+    #[test]
+    fn derived_session_differs_between_clients_and_leases() {
+        let base = lease_session_id(&lease("hermes-win-prod-01", "hcl_lease_test_a"));
+        let other_client = lease_session_id(&lease("hermes-win-prod-02", "hcl_lease_test_a"));
+        let other_lease = lease_session_id(&lease("hermes-win-prod-01", "hcl_lease_test_b"));
+        assert_ne!(base, other_client);
+        assert_ne!(base, other_lease);
+    }
 
     #[test]
     fn documented_prefix_allows_the_documented_client() {

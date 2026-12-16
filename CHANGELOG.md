@@ -3,7 +3,33 @@
 Все заметные изменения проекта. Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [SemVer](https://semver.org/lang/ru/).
 
-## [Unreleased]
+## [1.2.5] — 2026-12-16
+
+### Добавлено
+
+- **Серверный fallback заголовка `x-opencode-session`.** Если клиент не прислал
+  заголовок, `vault-server` сам подставляет стабильное значение перед отправкой
+  на upstream: первые 16 байт `BLAKE3("hcl/opencode-session/v1" || client_id ||
+  lease_token_hash)` в форме UUIDv5 (RFC 4122 version/variant). Значение
+  одинаково для всех запросов и ретраев одной лизы и меняется вместе с лизой,
+  поэтому Go-шлюз OpenCode больше не отвечает `400 Request is missing
+  x-opencode-session` старым клиентам и прямым `curl`. Если клиент прислал свой
+  заголовок, он проксируется байт в байт. Генерация видна в журнале на уровне
+  `DEBUG` (с `client_id` и маршрутом), чтобы находить устаревшие клиенты.
+  Покрыто `proxy::tests` и `tests/proxy_flow.rs`.
+- **Стабильный `x-opencode-session` в OpenCode relay.** Плагин генерирует UUID
+  один раз за процесс relay и переиспользует его для всех запросов и ретраев
+  сессии (раньше заголовок фактически не доезжал до клиентов: реализация лежала
+  в игнорируемом `dist/` и отсутствовала в чистом клоне). `dist/index.js` теперь
+  входит в репозиторий; `HCL_OPENCODE_SESSION` по-прежнему позволяет закрепить
+  значение между перезапусками.
+
+### Изменено
+
+- Минимальная версия с исправлением — `1.2.5`; версия workspace, Hermes-плагина,
+  OpenCode-плагина и установщиков синхронизирована.
+
+## [1.2.4] — 2026-12-06
 
 ### Исправлено
 
@@ -269,7 +295,9 @@
 - `deploy/` — установщики для Linux и Windows, systemd-юниты, задача планировщика для
   broker'а, эталонные конфиги.
 
-[Unreleased]: https://github.com/WendyH/hermes-crypto-lock/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/WendyH/hermes-crypto-lock/compare/v1.2.5...HEAD
+[1.2.5]: https://github.com/WendyH/hermes-crypto-lock/compare/v1.2.4...v1.2.5
+[1.2.4]: https://github.com/WendyH/hermes-crypto-lock/compare/v1.2.3...v1.2.4
 [1.2.0]: https://github.com/WendyH/hermes-crypto-lock/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/WendyH/hermes-crypto-lock/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/WendyH/hermes-crypto-lock/compare/v1.0.0...v1.0.1

@@ -26,20 +26,20 @@ This folder is a self-contained build. Full documentation:
 Server (Linux, root):
 
 ```bash
-sudo bash deploy/install-server.sh --version 1.2.4
+sudo bash deploy/install-server.sh --version 1.2.5
 ```
 
 Client (Linux, one command: binary, config, broker unit, Hermes plugin and
 providers):
 
 ```bash
-sudo bash deploy/install-client.sh --version 1.2.4 --broker --user "$USER"
+sudo bash deploy/install-client.sh --version 1.2.5 --broker --user "$USER"
 ```
 
 Client (Windows, a normal PowerShell — no Administrator rights needed):
 
 ```powershell
-.\install-client.ps1 -Version 1.2.4
+.\install-client.ps1 -Version 1.2.5
 ```
 
 The installers verify `SHA256SUMS`; they do not verify a cryptographic
