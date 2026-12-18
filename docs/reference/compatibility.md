@@ -30,11 +30,11 @@ baseline. Windows and the server build are unaffected.
 
 ## Versions
 
-- Workspace version: `2.2.0`.
+- Workspace version: `2.2.1`.
 - Wire schema: `schema_version: 1`.
 - Vault format: `HCL1`, `format_version: 1`.
-- Hermes plugin: `2.2.0`, `requires_hermes >= 0.22.7`.
-- OpenCode relay: tested with OpenCode 2.4.3, Node 20+, HCL `2.2.0`.
+- Hermes plugin: `2.2.1`, `requires_hermes >= 0.22.7`.
+- OpenCode relay: tested with OpenCode 2.4.3, Node 20+, HCL `2.2.1`.
 - ThinkRail: tested with 0.5.0 / pi 1.6.1 / Bun 1.4.4 on Windows.
 
 A change to the envelope schema, the `HCL1` layout or the API that breaks a
@@ -68,7 +68,7 @@ is forwarded unchanged. The value is stable for one lease, which keeps gateway
 routing and caching intact, and changes with a new lease. `[server]`
 `session_header_fallback = false` disables the fallback.
 
-Since 2.2.0 a client catalog may declare the same model id on two routes:
+Since 2.2.1 a client catalog may declare the same model id on two routes:
 `GET /api/v1/models` and the route `/models` surfaces expose colliding entries
 as `<route>/<id>`, and the server maps that qualified id only on the matching
 route. `hcl write-hermes-config` writes qualified keys and `route · model`

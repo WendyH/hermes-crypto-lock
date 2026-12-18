@@ -39,8 +39,8 @@
 
 ```bash
 # из релизного tar.gz
-tar -xzf hermes-crypto-lock-2.2.0-x86_64-unknown-linux-gnu.tar.gz
-./hermes-crypto-lock-2.2.0/bin/hcl install --install-self --join "hcl://join/…"
+tar -xzf hermes-crypto-lock-2.2.1-x86_64-unknown-linux-gnu.tar.gz
+./hermes-crypto-lock-2.2.1/bin/hcl install --install-self --join "hcl://join/…"
 ```
 
 Вход по одобрению: те же флаги `--server`, `--client-id`, `--pin`, `--ca`.

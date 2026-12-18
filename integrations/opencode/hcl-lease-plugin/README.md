@@ -4,12 +4,12 @@ This plugin lets OpenCode CLI and Desktop use models through the HCL proxy. The
 real provider key stays on the server; OpenCode sees a placeholder `apiKey` and a
 short-lived `hcl_lease_…` token.
 
-Tested with OpenCode **2.4.3** and HCL **2.2.0**. It relies on the V2 `plugins`
+Tested with OpenCode **2.4.3** and HCL **2.2.1**. It relies on the V2 `plugins`
 key and a loopback relay; newer OpenCode releases may change the plugin API.
 
 The implementation is in `dist/index.js`; the root `index.js` re-exports it so
 both a directory `plugins` entry and a package-style entry resolve to the same
-relay. HCL `2.2.0` closes the model-routing gaps around it: the server catalog
+relay. HCL `2.2.1` closes the model-routing gaps around it: the server catalog
 keeps colliding model ids apart as `<route>/<id>`, selects the matching route
 when a qualified model is chosen in `/model`, and fills a missing
 `x-opencode-session` with a lease-stable value (since `2.1.1`).
@@ -44,7 +44,7 @@ when the header is absent, so an older relay still works.
 
 - OpenCode 2.4.3 with the V2 `plugins` key.
 - Node.js 20+.
-- HCL 2.2.0+ installed with `hcl install --install-self` and an approved lease.
+- HCL 2.2.1+ installed with `hcl install --install-self` and an approved lease.
 - No extra environment variables if the default `client.toml` exists;
   `HCL_SERVER_URL` overrides the URL when it does not.
 

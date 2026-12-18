@@ -185,4 +185,4 @@ sudo userdel hermes-crypto-lock
 | клиент не подключается после `client rotate` | старый токен в `client.toml` | повторить `hcl install --join` с новым кодом |
 | сервис не стартует после правки конфига | конфиг не прошёл валидацию | `hcl server config validate`, исправить, затем `systemctl start` |
 | `400 Request is missing x-opencode-session` | сервер старше `2.1.1` или `session_header_fallback = false` | обновить сервер, включить fallback или слать заголовок из relay |
-| `/model` попал не в тот провайдер | одинаковая `id` модели на двух маршрутах | выбрать `/model <route>/<model>`; сервер `2.2.0+` отдаёт такие id в каталоге |
+| `/model` попал не в тот провайдер | одинаковая `id` модели на двух маршрутах | выбрать `/model <route>/<model>`; сервер `2.2.1+` отдаёт такие id в каталоге |

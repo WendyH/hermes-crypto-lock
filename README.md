@@ -148,7 +148,7 @@ two approvals in Telegram, then `hcl doctor`. Details:
 
 ## Status
 
-- Version `2.2.0`: one `hcl` binary, TOML configuration, single-use enrollment
+- Version `2.2.1`: one `hcl` binary, TOML configuration, single-use enrollment
   and device login. Linux x86_64 server; Linux and Windows x86_64 clients.
 - 266 tests across the workspace, the OpenCode relay unit tests and the `/hcl`
   chat-command tests; `cargo audit` is a blocking CI gate.
