@@ -506,7 +506,12 @@ pub fn build_upstream_client() -> Result<reqwest::Client, reqwest::Error> {
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
-        .pool_idle_timeout(Duration::from_secs(90))
+        // Cloudflare-backed upstreams reset idle HTTP/2 streams. Keep the
+        // pooled connection warm with PINGs and drop it sooner when it is idle.
+        .pool_idle_timeout(Duration::from_secs(30))
+        .http2_keep_alive_interval(Duration::from_secs(15))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
         .tcp_keepalive(Duration::from_secs(30))
         .user_agent("hcl-vault-server/0.1")
         .build()

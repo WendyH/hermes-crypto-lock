@@ -196,7 +196,7 @@ async fn proxy_request(
     // against it (and mapped to `upstream_model` when they differ). Every other
     // body is forwarded untouched; a body over the budget is fail-open.
     let catalog_view = crate::inspect::CatalogView::for_route(&entry.config, &route_name);
-    let upstream_body = crate::inspect::body_for_upstream(
+    let mut upstream_body = crate::inspect::body_for_upstream(
         &state,
         &ctx,
         &lease.client_id,
@@ -208,26 +208,49 @@ async fn proxy_request(
     )
     .await?;
 
-    let upstream_request = state
-        .upstream_client
-        .request(parts.method.clone(), url.clone())
-        .headers(upstream_headers)
-        .body(upstream_body);
-
-    let upstream = upstream_request.send().await.map_err(|err| {
-        warn!(
-            ?err,
-            client_id = %lease.client_id,
-            route = %route_name,
-            %url,
-            "upstream request failed"
-        );
-        ApiError::upstream_unavailable(&ctx)
-    });
-
-    let upstream = match upstream {
-        Ok(response) => response,
-        Err(err) => return Err(err),
+    // A pooled upstream connection can be reset between requests (Cloudflare
+    // closes idle HTTP/2 connections with RST_STREAM). Retry a send failure
+    // once when the body is replayable; streamed bodies must not be replayed.
+    let mut attempt = 0usize;
+    let upstream = loop {
+        attempt += 1;
+        let Some(request_body) = upstream_body.next_attempt() else {
+            return Err(ApiError::internal(&ctx));
+        };
+        let upstream_request = state
+            .upstream_client
+            .request(parts.method.clone(), url.clone())
+            .headers(upstream_headers.clone())
+            .body(request_body);
+        match upstream_request.send().await {
+            Ok(response) => {
+                if attempt > 1 {
+                    info!(
+                        client_id = %lease.client_id,
+                        route = %route_name,
+                        %url,
+                        attempt,
+                        "upstream request succeeded after retry"
+                    );
+                }
+                break response;
+            }
+            Err(err) => {
+                let retrying = attempt == 1 && upstream_body.can_retry();
+                warn!(
+                    ?err,
+                    client_id = %lease.client_id,
+                    route = %route_name,
+                    %url,
+                    attempt,
+                    retrying,
+                    "upstream request failed"
+                );
+                if !retrying {
+                    return Err(ApiError::upstream_unavailable(&ctx));
+                }
+            }
+        }
     };
     info!(
         client_id = %lease.client_id,
@@ -251,6 +274,7 @@ async fn proxy_request(
     let mut response = Response::new(Body::from_stream(guarded_stream(
         upstream.bytes_stream(),
         lease.clone(),
+        route_name.clone(),
     )));
     *response.status_mut() = status;
     for (name, value) in forwarded {
@@ -405,25 +429,31 @@ fn peer_ip(parts: &axum::http::request::Parts) -> Option<std::net::IpAddr> {
 fn guarded_stream<S>(
     stream: S,
     lease: Arc<LeaseRecord>,
+    route: String,
 ) -> impl futures_util::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send + 'static
 where
     S: futures_util::Stream<Item = reqwest::Result<bytes::Bytes>> + Send + 'static,
 {
     futures_util::stream::unfold(
-        (Box::pin(stream), lease),
-        |(mut stream, lease)| async move {
+        (Box::pin(stream), lease, route),
+        |(mut stream, lease, route)| async move {
             loop {
                 if lease.is_revoked() {
                     return None;
                 }
                 tokio::select! {
                     item = StreamExt::next(&mut stream) => {
-                        return item.map(|result| {
-                            (
-                                result.map_err(|err| std::io::Error::other(err.to_string())),
-                                (stream, lease),
-                            )
+                        let result = item?;
+                        let item = result.map_err(|err| {
+                            warn!(
+                                ?err,
+                                client_id = %lease.client_id,
+                                route = %route,
+                                "upstream response stream failed"
+                            );
+                            std::io::Error::other(err.to_string())
                         });
+                        return Some((item, (stream, lease, route)));
                     }
                     _ = tokio::time::sleep(REVOKE_POLL_INTERVAL) => continue,
                 }

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,8 +17,8 @@ use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::{stream, StreamExt};
 use hcl_config::{
-    ClientProfile, LimitsConfig, ServerConfig, TelegramRouting, TlsConfig, TlsVersion,
-    UpstreamRoute,
+    CatalogModel, ClientProfile, LimitsConfig, ModelCapabilities, ModelCatalog, ServerConfig,
+    TelegramRouting, TlsConfig, TlsVersion, UpstreamRoute,
 };
 use hcl_core::ids::{ApprovalRef, ClientId};
 use hcl_core::token::{
@@ -27,6 +27,7 @@ use hcl_core::token::{
 use http_body_util::BodyExt;
 use secrecy::SecretString;
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 use url::Url;
@@ -103,7 +104,14 @@ async fn harness() -> Harness {
 }
 
 async fn harness_with_options(session_header_fallback: bool) -> Harness {
-    let upstream_addr = upstream().await;
+    harness_with(upstream().await, session_header_fallback, None).await
+}
+
+async fn harness_with(
+    upstream_addr: SocketAddr,
+    session_header_fallback: bool,
+    model_catalog: Option<ModelCatalog>,
+) -> Harness {
     let dir = TempDir::new().unwrap();
     let client_id = ClientId::parse("hermes-proxy-test").unwrap();
     let token = generate_auth_token();
@@ -138,7 +146,7 @@ async fn harness_with_options(session_header_fallback: bool) -> Harness {
                 models_source: Default::default(),
             },
         )]),
-        model_catalog: None,
+        model_catalog,
         enabled: true,
     };
     let config = ServerConfig {
@@ -491,5 +499,156 @@ async fn unknown_route_is_rejected() {
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"]["code"],
         "route_not_allowed"
+    );
+}
+
+fn catalog_with_limit(max_inspect_bytes: u64) -> ModelCatalog {
+    ModelCatalog {
+        label: Some("Retry".to_string()),
+        default_model: Some("gpt-6-sol".to_string()),
+        reject_unknown_models: true,
+        max_inspect_bytes,
+        models: vec![CatalogModel {
+            id: "gpt-6-sol".to_string(),
+            route: "openai".to_string(),
+            upstream_model: None,
+            display_name: None,
+            api_mode: None,
+            context_length: 128_000,
+            max_output_tokens: None,
+            capabilities: ModelCapabilities::default(),
+            thinking: None,
+        }],
+    }
+}
+
+/// Raw HTTP/1 upstream that drops the first `reset_attempts` connections and
+/// then answers every request with `{"ok":true}`.
+async fn flaky_upstream(reset_attempts: usize) -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counter = attempts.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            if n < reset_attempts {
+                drop(socket);
+                continue;
+            }
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let mut seen = Vec::new();
+                loop {
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            seen.extend_from_slice(&buf[..n]);
+                            if seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let body = br#"{"ok":true}"#;
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(body).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (addr, attempts)
+}
+
+#[tokio::test]
+async fn retries_a_replayable_body_once_after_a_connection_failure() {
+    let (addr, attempts) = flaky_upstream(1).await;
+    let harness = harness_with(addr, true, Some(catalog_with_limit(64 * 1024))).await;
+    let token = generate_lease_token();
+    harness
+        .state
+        .leases
+        .insert(lease(&harness, &token, PEER.ip(), "s"));
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/proxy/openai/v1/echo")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"model":"gpt-6-sol","messages":[{"role":"user","content":"hi"}]}"#,
+        ))
+        .unwrap();
+    let (status, _, body) = call(&harness, request).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "body: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        2,
+        "one dropped connection plus one successful retry"
+    );
+}
+
+#[tokio::test]
+async fn gives_up_after_one_retry() {
+    let (addr, attempts) = flaky_upstream(2).await;
+    let harness = harness_with(addr, true, Some(catalog_with_limit(64 * 1024))).await;
+    let token = generate_lease_token();
+    harness
+        .state
+        .leases
+        .insert(lease(&harness, &token, PEER.ip(), "s"));
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/proxy/openai/v1/echo")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"model":"gpt-6-sol","messages":[]}"#))
+        .unwrap();
+    let (status, _, body) = call(&harness, request).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"]["code"],
+        "upstream_unavailable"
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "at most one retry");
+}
+
+#[tokio::test]
+async fn does_not_replay_a_streamed_body() {
+    let (addr, attempts) = flaky_upstream(1).await;
+    // A body above max_inspect_bytes is forwarded as a stream and cannot be replayed.
+    let harness = harness_with(addr, true, Some(catalog_with_limit(8))).await;
+    let token = generate_lease_token();
+    harness
+        .state
+        .leases
+        .insert(lease(&harness, &token, PEER.ip(), "s"));
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/proxy/openai/v1/echo")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"model":"gpt-6-sol","messages":[]}"#))
+        .unwrap();
+    let (status, _, _body) = call(&harness, request).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "streamed body tried once"
     );
 }

@@ -85,6 +85,50 @@ fn has_body(method: &Method) -> bool {
     matches!(*method, Method::POST | Method::PUT | Method::PATCH)
 }
 
+/// Request body prepared for the upstream call.
+///
+/// A buffered body keeps a copy of its bytes so a transport failure (for
+/// example an HTTP/2 `RST_STREAM` from an idle pooled connection) can be replayed
+/// once against a fresh connection. A streamed body cannot be replayed: it must
+/// be tried exactly once.
+pub struct UpstreamBody {
+    body: Option<reqwest::Body>,
+    replay: Option<Bytes>,
+}
+
+impl UpstreamBody {
+    fn streamed(body: reqwest::Body) -> Self {
+        Self {
+            body: Some(body),
+            replay: None,
+        }
+    }
+
+    fn buffered(bytes: Bytes) -> Self {
+        Self {
+            body: Some(reqwest::Body::from(bytes.clone())),
+            replay: Some(bytes),
+        }
+    }
+
+    /// The body for the next attempt, or `None` when the single attempt was
+    /// already consumed (a streamed body) or no body was prepared.
+    pub fn next_attempt(&mut self) -> Option<reqwest::Body> {
+        match self.body.take() {
+            Some(body) => Some(body),
+            None => self
+                .replay
+                .as_ref()
+                .map(|bytes| reqwest::Body::from(bytes.clone())),
+        }
+    }
+
+    /// Whether a failed send may be retried with the same bytes.
+    pub fn can_retry(&self) -> bool {
+        self.replay.is_some()
+    }
+}
+
 /// Builds the body to send upstream, inspecting `model` when the catalog
 /// governs this route. Returns 400 `model_not_in_catalog` only for a body that
 /// fit the budget, parsed as JSON and named an unknown model.
@@ -98,20 +142,26 @@ pub async fn body_for_upstream(
     headers: &HeaderMap,
     body: Body,
     view: Option<CatalogView<'_>>,
-) -> Result<reqwest::Body, ApiError> {
+) -> Result<UpstreamBody, ApiError> {
     let Some(view) = view else {
-        return Ok(reqwest::Body::wrap_stream(body.into_data_stream()));
+        return Ok(UpstreamBody::streamed(reqwest::Body::wrap_stream(
+            body.into_data_stream(),
+        )));
     };
     if !has_body(method) {
         state.metrics.inspect_skipped("method");
-        return Ok(reqwest::Body::wrap_stream(body.into_data_stream()));
+        return Ok(UpstreamBody::streamed(reqwest::Body::wrap_stream(
+            body.into_data_stream(),
+        )));
     }
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
     if !is_json(content_type) {
         state.metrics.inspect_skipped("content_type");
-        return Ok(reqwest::Body::wrap_stream(body.into_data_stream()));
+        return Ok(UpstreamBody::streamed(reqwest::Body::wrap_stream(
+            body.into_data_stream(),
+        )));
     }
     if let Some(declared) = headers
         .get(header::CONTENT_LENGTH)
@@ -121,7 +171,9 @@ pub async fn body_for_upstream(
         if declared > view.max_inspect_bytes as u64 {
             // Known size, over budget: never read it, never buffer it.
             state.metrics.inspect_skipped("oversized");
-            return Ok(reqwest::Body::wrap_stream(body.into_data_stream()));
+            return Ok(UpstreamBody::streamed(reqwest::Body::wrap_stream(
+                body.into_data_stream(),
+            )));
         }
     }
 
@@ -150,19 +202,21 @@ pub async fn body_for_upstream(
         let prefix = Bytes::from(buffer);
         let head = stream::once(async move { Ok::<Bytes, axum::Error>(prefix) });
         let tail = body.into_data_stream();
-        return Ok(reqwest::Body::wrap_stream(head.chain(tail)));
+        return Ok(UpstreamBody::streamed(reqwest::Body::wrap_stream(
+            head.chain(tail),
+        )));
     }
 
     let parsed: serde_json::Value = match serde_json::from_slice(&buffer) {
         Ok(value) => value,
         Err(_) => {
             state.metrics.inspect_skipped("not_json");
-            return Ok(reqwest::Body::from(buffer));
+            return Ok(UpstreamBody::buffered(Bytes::from(buffer)));
         }
     };
     let Some(requested) = parsed.get("model").and_then(serde_json::Value::as_str) else {
         state.metrics.inspect_skipped("no_model");
-        return Ok(reqwest::Body::from(buffer));
+        return Ok(UpstreamBody::buffered(Bytes::from(buffer)));
     };
     let Some(model) = view.lookup(requested) else {
         state.metrics.model_not_in_catalog();
@@ -176,7 +230,7 @@ pub async fn body_for_upstream(
     };
     let upstream_id = model.upstream_id();
     if upstream_id == requested {
-        return Ok(reqwest::Body::from(buffer));
+        return Ok(UpstreamBody::buffered(Bytes::from(buffer)));
     }
 
     // Only the `model` value changes; every other byte stays as the client sent
@@ -185,7 +239,7 @@ pub async fn body_for_upstream(
         // The scanner refused a shape serde_json accepted (escaped key, unusual
         // nesting). Fail-open: forward the original body unchanged.
         state.metrics.inspect_skipped("not_json");
-        return Ok(reqwest::Body::from(buffer));
+        return Ok(UpstreamBody::buffered(Bytes::from(buffer)));
     };
     let encoded = serde_json::to_vec(upstream_id).unwrap_or_default();
     let mut rewritten = Vec::with_capacity(buffer.len() + encoded.len());
@@ -200,7 +254,7 @@ pub async fn body_for_upstream(
         upstream_model = %upstream_id,
         "request model mapped to the catalog's upstream id"
     );
-    Ok(reqwest::Body::from(rewritten))
+    Ok(UpstreamBody::buffered(Bytes::from(rewritten)))
 }
 
 // ---------------------------------------------------------------------------
@@ -397,6 +451,19 @@ mod tests {
         assert!(has_body(&Method::PATCH));
         assert!(!has_body(&Method::GET));
         assert!(!has_body(&Method::DELETE));
+    }
+
+    #[test]
+    fn a_buffered_body_can_be_replayed_but_a_streamed_one_cannot() {
+        let mut buffered = UpstreamBody::buffered(Bytes::from_static(br#"{"model":"x"}"#));
+        assert!(buffered.can_retry());
+        assert!(buffered.next_attempt().is_some(), "first attempt");
+        assert!(buffered.next_attempt().is_some(), "retry attempt");
+
+        let mut streamed = UpstreamBody::streamed(reqwest::Body::from("stream"));
+        assert!(!streamed.can_retry());
+        assert!(streamed.next_attempt().is_some(), "first attempt");
+        assert!(streamed.next_attempt().is_none(), "no second attempt");
     }
 
     fn profile(catalog: Option<hcl_config::ModelCatalog>) -> ClientProfile {
