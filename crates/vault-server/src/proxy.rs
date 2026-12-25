@@ -6,7 +6,7 @@
 //! stream stops as soon as the owner revokes the lease in Telegram.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
@@ -211,6 +211,7 @@ async fn proxy_request(
     // A pooled upstream connection can be reset between requests (Cloudflare
     // closes idle HTTP/2 connections with RST_STREAM). Retry a send failure
     // once when the body is replayable; streamed bodies must not be replayed.
+    let upstream_started = Instant::now();
     let mut attempt = 0usize;
     let upstream = loop {
         attempt += 1;
@@ -230,6 +231,8 @@ async fn proxy_request(
                         route = %route_name,
                         %url,
                         attempt,
+                        body_mode = upstream_body.mode(),
+                        req_bytes = upstream_body.bytes_read(),
                         "upstream request succeeded after retry"
                     );
                 }
@@ -244,6 +247,10 @@ async fn proxy_request(
                     %url,
                     attempt,
                     retrying,
+                    body_mode = upstream_body.mode(),
+                    req_bytes = upstream_body.bytes_read(),
+                    content_length = ?upstream_body.declared_len(),
+                    elapsed_ms = upstream_started.elapsed().as_millis() as u64,
                     "upstream request failed"
                 );
                 if !retrying {
@@ -257,6 +264,11 @@ async fn proxy_request(
         route = %route_name,
         method = %parts.method,
         status = upstream.status().as_u16(),
+        attempt,
+        body_mode = upstream_body.mode(),
+        req_bytes = upstream_body.bytes_read(),
+        content_length = ?upstream_body.declared_len(),
+        upstream_ms = upstream_started.elapsed().as_millis() as u64,
         "proxy request"
     );
 

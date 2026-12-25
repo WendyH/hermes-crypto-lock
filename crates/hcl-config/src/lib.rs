@@ -333,7 +333,12 @@ pub const REASONING_EFFORT_NONE: &str = "none";
 
 /// Upper bound for `model_catalog.max_inspect_bytes`: reading more of a request
 /// body than this on the proxy path is not worth the latency.
-pub const MAX_INSPECT_BYTES: u64 = 1024 * 1024;
+///
+/// Raised from 1 MiB to 16 MiB: a Hermes turn carrying a long agent context
+/// exceeds 1 MiB, and bodies over the budget are forwarded streamed and cannot
+/// be replayed after an upstream HTTP/2 reset. Buffering up to 16 MiB lets the
+/// existing one-shot retry cover those requests.
+pub const MAX_INSPECT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// A level Hermes can send: a ladder entry or the explicit "off".
 pub fn is_reasoning_level(level: &str) -> bool {
@@ -1256,7 +1261,7 @@ fn validate_model_catalog(
     if catalog.max_inspect_bytes > MAX_INSPECT_BYTES {
         errors.push(
             format!("{base}.max_inspect_bytes"),
-            format!("must not exceed {MAX_INSPECT_BYTES} (1 MiB)"),
+            format!("must not exceed {MAX_INSPECT_BYTES} (16 MiB)"),
         );
     }
     if let Some(label) = &catalog.label {

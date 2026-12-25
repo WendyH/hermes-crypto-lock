@@ -12,11 +12,13 @@
 //! must not become a new way for a legitimate request to fail.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method};
 use bytes::Bytes;
-use futures_util::{stream, StreamExt};
+use futures_util::{stream, Stream, StreamExt};
 use hcl_config::{CatalogModel, ClientProfile};
 use hcl_core::ids::ClientId;
 use http_body_util::BodyExt;
@@ -91,24 +93,97 @@ fn has_body(method: &Method) -> bool {
 /// example an HTTP/2 `RST_STREAM` from an idle pooled connection) can be replayed
 /// once against a fresh connection. A streamed body cannot be replayed: it must
 /// be tried exactly once.
+///
+/// `mode`, `bytes` and `declared` are diagnostic only: they let the proxy log
+/// how large the request was and whether it was buffered when an upstream send
+/// failed (or when response headers finally arrived).
 pub struct UpstreamBody {
     body: Option<reqwest::Body>,
     replay: Option<Bytes>,
+    mode: BodyMode,
+    bytes: Arc<AtomicU64>,
+    declared: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyMode {
+    Buffered,
+    Streamed,
+}
+
+impl BodyMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Buffered => "buffered",
+            Self::Streamed => "streamed",
+        }
+    }
+}
+
+fn declared_length(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+}
+
+/// Wraps an incoming body stream so the proxy can report how many bytes have
+/// been read from the client at any point (a streamed upload that fails in the
+/// middle shows a partial count, a buffered body shows its full length).
+fn counted_stream(
+    body: Body,
+    counter: Arc<AtomicU64>,
+) -> impl Stream<Item = Result<Bytes, axum::Error>> + Send + 'static {
+    body.into_data_stream().map(move |item| {
+        if let Ok(chunk) = &item {
+            counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        }
+        item
+    })
+}
+
+fn streamed_body(body: Body, declared: Option<u64>) -> UpstreamBody {
+    let counter = Arc::new(AtomicU64::new(0));
+    let stream = counted_stream(body, counter.clone());
+    UpstreamBody::streamed(reqwest::Body::wrap_stream(stream), counter, declared)
 }
 
 impl UpstreamBody {
-    fn streamed(body: reqwest::Body) -> Self {
+    fn streamed(body: reqwest::Body, bytes: Arc<AtomicU64>, declared: Option<u64>) -> Self {
         Self {
             body: Some(body),
             replay: None,
+            mode: BodyMode::Streamed,
+            bytes,
+            declared,
         }
     }
 
-    fn buffered(bytes: Bytes) -> Self {
+    fn buffered(bytes: Bytes, declared: Option<u64>) -> Self {
+        let counter = Arc::new(AtomicU64::new(bytes.len() as u64));
         Self {
             body: Some(reqwest::Body::from(bytes.clone())),
             replay: Some(bytes),
+            mode: BodyMode::Buffered,
+            bytes: counter,
+            declared,
         }
+    }
+
+    /// `"buffered"` or `"streamed"` for log fields.
+    pub fn mode(&self) -> &'static str {
+        self.mode.as_str()
+    }
+
+    /// Body bytes consumed so far (full length for a buffered body, partial for
+    /// a streamed body whose upload was interrupted).
+    pub fn bytes_read(&self) -> u64 {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
+    /// Incoming `Content-Length`, when the client declared one.
+    pub fn declared_len(&self) -> Option<u64> {
+        self.declared
     }
 
     /// The body for the next attempt, or `None` when the single attempt was
@@ -143,37 +218,26 @@ pub async fn body_for_upstream(
     body: Body,
     view: Option<CatalogView<'_>>,
 ) -> Result<UpstreamBody, ApiError> {
+    let declared = declared_length(headers);
     let Some(view) = view else {
-        return Ok(UpstreamBody::streamed(reqwest::Body::wrap_stream(
-            body.into_data_stream(),
-        )));
+        return Ok(streamed_body(body, declared));
     };
     if !has_body(method) {
         state.metrics.inspect_skipped("method");
-        return Ok(UpstreamBody::streamed(reqwest::Body::wrap_stream(
-            body.into_data_stream(),
-        )));
+        return Ok(streamed_body(body, declared));
     }
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
     if !is_json(content_type) {
         state.metrics.inspect_skipped("content_type");
-        return Ok(UpstreamBody::streamed(reqwest::Body::wrap_stream(
-            body.into_data_stream(),
-        )));
+        return Ok(streamed_body(body, declared));
     }
-    if let Some(declared) = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-    {
-        if declared > view.max_inspect_bytes as u64 {
+    if let Some(declared_len) = declared {
+        if declared_len > view.max_inspect_bytes as u64 {
             // Known size, over budget: never read it, never buffer it.
             state.metrics.inspect_skipped("oversized");
-            return Ok(UpstreamBody::streamed(reqwest::Body::wrap_stream(
-                body.into_data_stream(),
-            )));
+            return Ok(streamed_body(body, declared));
         }
     }
 
@@ -184,7 +248,7 @@ pub async fn body_for_upstream(
     let mut overflowed = false;
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|err| {
-            warn!(error = %err, route = %route_name, "request body read failed");
+            warn!(error = %err, client_id = %client_id, route = %route_name, "request body read failed");
             ApiError::invalid_request(ctx, "request body could not be read")
         })?;
         let Ok(data) = frame.into_data() else {
@@ -200,23 +264,26 @@ pub async fn body_for_upstream(
         // Fail-open: the request is legitimate, we just cannot judge it.
         state.metrics.inspect_skipped("oversized");
         let prefix = Bytes::from(buffer);
+        let counter = Arc::new(AtomicU64::new(prefix.len() as u64));
         let head = stream::once(async move { Ok::<Bytes, axum::Error>(prefix) });
-        let tail = body.into_data_stream();
-        return Ok(UpstreamBody::streamed(reqwest::Body::wrap_stream(
-            head.chain(tail),
-        )));
+        let tail = counted_stream(body, counter.clone());
+        return Ok(UpstreamBody::streamed(
+            reqwest::Body::wrap_stream(head.chain(tail)),
+            counter,
+            declared,
+        ));
     }
 
     let parsed: serde_json::Value = match serde_json::from_slice(&buffer) {
         Ok(value) => value,
         Err(_) => {
             state.metrics.inspect_skipped("not_json");
-            return Ok(UpstreamBody::buffered(Bytes::from(buffer)));
+            return Ok(UpstreamBody::buffered(Bytes::from(buffer), declared));
         }
     };
     let Some(requested) = parsed.get("model").and_then(serde_json::Value::as_str) else {
         state.metrics.inspect_skipped("no_model");
-        return Ok(UpstreamBody::buffered(Bytes::from(buffer)));
+        return Ok(UpstreamBody::buffered(Bytes::from(buffer), declared));
     };
     let Some(model) = view.lookup(requested) else {
         state.metrics.model_not_in_catalog();
@@ -230,7 +297,7 @@ pub async fn body_for_upstream(
     };
     let upstream_id = model.upstream_id();
     if upstream_id == requested {
-        return Ok(UpstreamBody::buffered(Bytes::from(buffer)));
+        return Ok(UpstreamBody::buffered(Bytes::from(buffer), declared));
     }
 
     // Only the `model` value changes; every other byte stays as the client sent
@@ -239,7 +306,7 @@ pub async fn body_for_upstream(
         // The scanner refused a shape serde_json accepted (escaped key, unusual
         // nesting). Fail-open: forward the original body unchanged.
         state.metrics.inspect_skipped("not_json");
-        return Ok(UpstreamBody::buffered(Bytes::from(buffer)));
+        return Ok(UpstreamBody::buffered(Bytes::from(buffer), declared));
     };
     let encoded = serde_json::to_vec(upstream_id).unwrap_or_default();
     let mut rewritten = Vec::with_capacity(buffer.len() + encoded.len());
@@ -254,7 +321,7 @@ pub async fn body_for_upstream(
         upstream_model = %upstream_id,
         "request model mapped to the catalog's upstream id"
     );
-    Ok(UpstreamBody::buffered(Bytes::from(rewritten)))
+    Ok(UpstreamBody::buffered(Bytes::from(rewritten), declared))
 }
 
 // ---------------------------------------------------------------------------
@@ -455,13 +522,24 @@ mod tests {
 
     #[test]
     fn a_buffered_body_can_be_replayed_but_a_streamed_one_cannot() {
-        let mut buffered = UpstreamBody::buffered(Bytes::from_static(br#"{"model":"x"}"#));
+        let mut buffered =
+            UpstreamBody::buffered(Bytes::from_static(br#"{"model":"x"}"#), Some(13));
         assert!(buffered.can_retry());
+        assert_eq!(buffered.mode(), "buffered");
+        assert_eq!(buffered.bytes_read(), 13);
+        assert_eq!(buffered.declared_len(), Some(13));
         assert!(buffered.next_attempt().is_some(), "first attempt");
         assert!(buffered.next_attempt().is_some(), "retry attempt");
 
-        let mut streamed = UpstreamBody::streamed(reqwest::Body::from("stream"));
+        let mut streamed = UpstreamBody::streamed(
+            reqwest::Body::from("stream"),
+            Arc::new(AtomicU64::new(6)),
+            Some(100),
+        );
         assert!(!streamed.can_retry());
+        assert_eq!(streamed.mode(), "streamed");
+        assert_eq!(streamed.bytes_read(), 6);
+        assert_eq!(streamed.declared_len(), Some(100));
         assert!(streamed.next_attempt().is_some(), "first attempt");
         assert!(streamed.next_attempt().is_none(), "no second attempt");
     }

@@ -179,7 +179,7 @@ upstream, заголовок или секрет.
 label = "Work"                       # имя провайдера для человека, по умолчанию "HCL"
 default_model = "gpt-6-sol"          # обязано быть одним из models[].id
 reject_unknown_models = true         # 400 model_not_in_catalog на чужую модель
-max_inspect_bytes = 65536            # 0 выключает проверку; не больше 1 MiB
+max_inspect_bytes = 65536            # 0 выключает проверку; не больше 16 MiB
 
 [[clients.demo.catalog.models]]
 id = "claude-opus-4.6"               # ровно то, что агент кладёт в `model`
