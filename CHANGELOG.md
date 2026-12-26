@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [2.2.2] — 2026-12-25
+
 ### Добавлено
 
 - **Диагностика размера и времени в прокси.** Записи `proxy request` теперь несут
@@ -541,7 +543,11 @@ OpenCode CLI и Desktop снова подключаются к HCL из коро
 - `deploy/` — установщики для Linux и Windows, systemd-юниты, задача планировщика для
   broker'а, эталонные конфиги.
 
-[Unreleased]: https://github.com/WendyH/hermes-crypto-lock/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/WendyH/hermes-crypto-lock/compare/v2.2.2...HEAD
+
+[2.2.2]: https://github.com/WendyH/hermes-crypto-lock/compare/v2.2.1...v2.2.2
+
+[2.2.1]: https://github.com/WendyH/hermes-crypto-lock/compare/v2.2.0...v2.2.1
 
 [2.2.0]: https://github.com/WendyH/hermes-crypto-lock/compare/v2.1.1...v2.2.0
 

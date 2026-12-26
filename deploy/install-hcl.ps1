@@ -31,7 +31,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Repo = if ($env:HCL_REPO) { $env:HCL_REPO } else { "WendyH/hermes-crypto-lock" }
-if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "2.2.1" }
+if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "2.2.2" }
 $ConfigPath = Join-Path $ConfigDir "client.toml"
 $HclExe = Join-Path $Dest "hcl.exe"
 
