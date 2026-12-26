@@ -52,8 +52,15 @@ fn document() -> serde_json::Value {
 
 /// Serves exactly one `GET /catalog` request and answers with the document,
 /// over the real transport (a `0600` Unix socket or a Windows named pipe).
-fn serve_one_catalog(socket: PathBuf) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+///
+/// The returned receiver fires once the socket is bound; `fixture` waits on it
+/// before spawning the CLI, so a loaded CI runner cannot race connect against
+/// bind (`broker is unavailable: No such file or directory`).
+fn serve_one_catalog(
+    socket: PathBuf,
+) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Receiver<()>) {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
         let response = serde_json::json!({"v": 1, "catalog": document()}).to_string();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -67,17 +74,15 @@ fn serve_one_catalog(socket: PathBuf) -> std::thread::JoinHandle<()> {
                     .first_pipe_instance(true)
                     .create(&socket)
                     .expect("named pipe");
+                ready_tx.send(()).expect("ready receiver");
                 server.connect().await.expect("connect");
                 server
             };
             #[cfg(unix)]
             let mut server = {
-                tokio::net::UnixListener::bind(&socket)
-                    .expect("bind socket")
-                    .accept()
-                    .await
-                    .expect("accept")
-                    .0
+                let listener = tokio::net::UnixListener::bind(&socket).expect("bind socket");
+                ready_tx.send(()).expect("ready receiver");
+                listener.accept().await.expect("accept").0
             };
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let mut buffer = [0u8; 1024];
@@ -90,7 +95,8 @@ fn serve_one_catalog(socket: PathBuf) -> std::thread::JoinHandle<()> {
             server.write_all(response.as_bytes()).await.expect("write");
             server.flush().await.expect("flush");
         });
-    })
+    });
+    (handle, ready_rx)
 }
 
 struct Fixture {
@@ -127,7 +133,10 @@ client_id = "{client_id}"
     .expect("ca.pem");
     let target = dir.path().join("config.yaml");
     std::fs::write(&target, USER_CONFIG).expect("hermes config");
-    let server = serve_one_catalog(socket);
+    let (server, ready) = serve_one_catalog(socket);
+    ready
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("broker socket bound");
     Fixture {
         dir,
         config,
